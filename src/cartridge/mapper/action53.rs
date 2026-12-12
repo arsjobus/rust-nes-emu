@@ -15,8 +15,8 @@
 //! 3 = last bank of the game fixed at `$C000`. Game size: 32/64/128/256 KiB.
 //! At power-on the last 16 KiB of the ROM is mapped at `$C000`.
 
-use super::discrete::{chr_index, prg_read};
-use super::mapper::{Mapper, Mirroring};
+use super::banking::{chr_index, prg_read};
+use super::{Mapper, Mirroring};
 
 pub struct Action53Mapper {
     selected: u8,

@@ -166,3 +166,17 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 
 - **Fix:** `$93`/`$9F` (AHX) store `A & X & (H+1)`, `$9B` (TAS) sets `SP = A & X` and stores `SP & (H+1)`, `$BB` (LAS) sets `A = X = SP = mem & SP`, and `$8B` (XAA) sets `A = X & imm` (magic constant `$FF`). The stores replace the target's high byte on a page cross, like SHX/SHY. Cycle counts are unchanged (BUG-017), LAS pays the usual page-cross cycle (`src/cpu/mod.rs`, `src/cpu/instructions.rs`). Unit tests added for each. Real hardware results of XAA and the AHX/TAS masking vary between consoles, so the common-emulator behaviour is used.
 - **Tooling:** added the ignored `nestest_log` test (`src/rom_harness.rs`) that compares every `nestest.log` line.
+
+### BUG-027: Mapper 34 BNROM images with an 8 KiB CHR ROM were run as NINA-001
+
+- **Symptom:** a mapper-34 game built as BNROM but shipped with one 8 KiB CHR ROM bank (instead of CHR RAM) loaded as NINA-001, so its writes to `$8000-$FFFF` selected nothing and the game ran on bank 0 with broken graphics and logic.
+- **Cause:** without a NES 2.0 submapper the board was chosen from "CHR RAM or not". NINA-001 is the only mapper-34 board with banked CHR ROM, so only CHR ROM larger than 8 KiB identifies it.
+- **Fix:** `src/cartridge/mapper/bnrom_nina001.rs` picks NINA-001 for submapper 1 or CHR ROM over 8 KiB, BNROM for submapper 2, CHR RAM or an 8 KiB CHR ROM. Unit tests cover both. Not verified against `mosh_lift.nes` itself (no copy in the repository).
+
+### BUG-028: Mirroring was re-read only after writes to `$8000-$FFFF`
+
+- **Fix:** `Cartridge::cpu_write` re-reads the mapper's mirroring after any write that reaches a mapper (`$4100-$FFFF`), so boards that decode registers at `$4100-$7FFF` cannot leave a stale mirroring mode.
+
+### BUG-029: Out-of-range pattern-table addresses could index past CHR
+
+- **Fix:** `Cartridge` masks every CHR address to 13 bits before it reaches a mapper, so no mapper can be indexed past its CHR data by a stray address. A sweep test now runs every supported mapper with 1-16 PRG units, no/odd CHR sizes and random register writes.

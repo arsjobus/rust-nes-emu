@@ -16,8 +16,8 @@
 //! acknowledged by any write to command D. Sunsoft 5B expansion audio
 //! (`$C000`/`$E000`) is not emulated; those writes are ignored.
 
-use super::discrete::{chr_index, prg_read};
-use super::mapper::{Mapper, Mirroring};
+use super::banking::{chr_index, prg_read};
+use super::{Mapper, Mirroring};
 
 pub struct Fme7Mapper {
     command: u8,

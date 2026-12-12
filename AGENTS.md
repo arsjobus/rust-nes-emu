@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This is a Rust 2024 NES emulator. The application entry point is `src/main.rs`; core machine coordination lives in `src/nes.rs` and `src/bus.rs`. Hardware is split into `src/cpu/`, `src/ppu/`, `src/apu/`, `src/cartridge/`, and `src/input/`. Video output and post-processing are in `src/video.rs` and `src/postprocess/`. The automated ROM test list and setup notes are in `tests/`; the downloaded community ROM collection lives in the locally ignored `test-roms/` directory and should not be committed.
+This is a Rust 2024 NES emulator. The application entry point is `src/main.rs`; core machine coordination lives in `src/nes.rs` and `src/bus.rs`. Hardware is split into `src/cpu/`, `src/ppu/`, `src/apu/`, `src/cartridge/`, and `src/input/`. Cartridge code is split into `header.rs` (iNES/NES 2.0 parsing), `mirroring.rs`, `mod.rs` (the `Cartridge` the bus and PPU talk to) and `mapper/`, which holds the `Mapper` trait, the board registry (`mapper::create` and `SUPPORTED`) and one module per board family; a new mapper is a new module there plus one `match` arm and one `SUPPORTED` row. Video output and post-processing are in `src/video.rs` and `src/postprocess/`. The automated ROM test list and setup notes are in `tests/`; the downloaded community ROM collection lives in the locally ignored `test-roms/` directory and should not be committed.
 
 ## Build, Test, and Development Commands
 

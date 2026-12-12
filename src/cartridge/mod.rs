@@ -1,48 +1,19 @@
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-mod action53;
-mod discrete;
-mod fme7;
+mod header;
 mod mapper;
+mod mirroring;
 
-use action53::Action53Mapper;
-use discrete::{
-    BnromMapper, CamericaMapper, ColorDreamsMapper, Mapper87, Mapper140, Nina001Mapper,
-    Nina03Mapper, Uxrom180Mapper,
-};
-use fme7::Fme7Mapper;
+use header::RomHeader;
 
-pub use mapper::{
-    AxromMapper, CnromMapper, GxromMapper, Mapper, Mirroring, Mmc1Mapper, Mmc2Mapper, Mmc3Mapper,
-    Mmc5Mapper, NromMapper, UxromMapper,
-};
+#[allow(unused_imports)]
+pub use mapper::{Mapper, MapperKind, SUPPORTED as SUPPORTED_MAPPERS};
+pub use mirroring::Mirroring;
 
 const PRG_RAM_SIZE: usize = 64 * 1024;
-
-#[derive(Clone, Copy, Debug)]
-pub enum MapperKind {
-    Nrom,
-    Uxrom,
-    Cnrom,
-    Gxrom,
-    Axrom,
-    Mmc2,
-    Mmc1,
-    Mmc3,
-    Mmc5,
-    ColorDreams,
-    Bnrom,
-    Nina001,
-    Camerica,
-    Nina03,
-    Jaleco87,
-    Jaleco140,
-    Uxrom180,
-    Namco108,
-    TxSrom,
-    Fme7,
-    Action53,
-}
 
 pub struct Cartridge {
     pub(crate) prg: Vec<u8>,
@@ -62,6 +33,11 @@ pub struct Cartridge {
 
     #[allow(dead_code)] // Exposed cartridge metadata for callers that inspect loaded ROMs.
     pub mapper_kind: MapperKind,
+    /// iNES / NES 2.0 mapper number from the header.
+    #[allow(dead_code)]
+    pub mapper_number: u16,
+    /// Mirroring bit of the header (before any mapper control).
+    header_vertical: bool,
 
     pub mirroring_vertical: bool,
     pub(crate) mirroring: Mirroring,
@@ -70,216 +46,110 @@ pub struct Cartridge {
 }
 
 impl Cartridge {
+    /// Loads an iNES / NES 2.0 image from disk. Battery-backed boards
+    /// also load (and later save) a `.sav` file beside the ROM.
     pub fn load(path: &str) -> Result<Self, String> {
         let data = fs::read(path).map_err(|e| e.to_string())?;
+        let mut save_path = Path::new(path).to_path_buf();
+        save_path.set_extension("sav");
+        let cartridge = Self::from_bytes(&data, Some(save_path))?;
 
-        if data.len() < 16 || &data[0..4] != b"NES\x1a" {
-            return Err("Not a valid iNES ROM".into());
-        }
-
-        let mut prg_units = data[4] as usize;
-
-        let mut chr_units = data[5] as usize;
-
-        let flags6 = data[6];
-
-        let flags7 = data[7];
-
-        // iNES mapper number:
-        //
-        // flags 7 bits 4-7 = mapper high nibble
-        // flags 6 bits 4-7 = mapper low nibble
-        //
-        // Old dumps tagged by tools such as "DiskDude!" leave text
-        // in header bytes 7-15, which corrupts flags 7 and yields a
-        // bogus mapper number. iNES 1.0 headers must have bytes
-        // 12-15 zero, so when they aren't (and the header isn't
-        // NES 2.0) the high nibble in flags 7 is ignored.
-        let nes2 = flags7 & 0x0c == 0x08;
-        let dirty_header = !nes2 && data[12..16].iter().any(|&b| b != 0);
-        let submapper = if nes2 { data[8] >> 4 } else { 0 };
-        let mut mapper_num: u16 = if dirty_header {
-            (flags6 >> 4) as u16
-        } else {
-            ((flags7 & 0xf0) | (flags6 >> 4)) as u16
-        };
-
-        // NES 2.0 extends the mapper number to 12 bits and the ROM
-        // sizes (non-exponent form) to 12 bits each.
-        if nes2 {
-            mapper_num |= ((data[8] & 0x0f) as u16) << 8;
-            // 0xF in a size nibble selects exponent-multiplier notation,
-            // which this loader does not implement; reading it as a
-            // plain unit count would silently map the wrong data.
-            if data[9] & 0x0f == 0x0f || data[9] >> 4 == 0x0f {
-                return Err("NES 2.0 exponent-notation ROM sizes are not supported".into());
+        println!("Loaded ROM: {}", path);
+        println!(
+            "  Mapper: {}  PRG: {}KB  CHR: {}KB  RAM={}  Mirroring={}",
+            cartridge.mapper_number,
+            cartridge.prg.len() / 1024,
+            if cartridge.chr_ram {
+                0
+            } else {
+                cartridge.chr.len() / 1024
+            },
+            cartridge.chr_ram,
+            if cartridge.four_screen {
+                "four-screen"
+            } else if cartridge.header_vertical {
+                "vertical"
+            } else {
+                "horizontal"
             }
-            prg_units |= ((data[9] & 0x0f) as usize) << 8;
-            chr_units |= ((data[9] >> 4) as usize) << 8;
-        }
+        );
+        Ok(cartridge)
+    }
 
-        let vertical = flags6 & 1 != 0;
-        let four_screen = flags6 & 8 != 0;
+    /// Builds a cartridge from the bytes of an iNES / NES 2.0 image.
+    /// `save_path` is where battery-backed RAM lives, if the board has it.
+    pub fn from_bytes(data: &[u8], save_path: Option<PathBuf>) -> Result<Self, String> {
+        let header = RomHeader::parse(data)?;
 
-        let trainer = flags6 & 4 != 0;
-        let battery_backed = flags6 & 2 != 0;
-
-        if prg_units == 0 {
-            return Err("ROM has no PRG data".into());
-        }
-
-        let mut offset = 16;
-
-        if trainer {
-            offset += 512;
-        }
-
-        let prg_size = prg_units * 16_384;
-
-        let chr_size = chr_units * 8_192;
+        let mut offset = header.prg_offset();
+        let prg_size = header.prg_size();
+        let chr_size = header.chr_size();
 
         if offset + prg_size > data.len() {
             return Err("ROM is truncated".into());
         }
-
         let prg = data[offset..offset + prg_size].to_vec();
-
-        let save_path = battery_backed.then(|| {
-            let mut path = std::path::Path::new(path).to_path_buf();
-            path.set_extension("sav");
-            path
-        });
-
         offset += prg_size;
 
         let (chr, chr_ram) = if chr_size == 0 {
             // No CHR ROM means the cartridge uses CHR RAM. NES 2.0
-            // headers state its size (64 << n bytes); otherwise 8 KiB.
-            let ram_shift = if nes2 { data[11] & 0x0f } else { 0 };
-            let ram_size = if ram_shift > 0 {
-                (64usize << ram_shift).max(8192)
-            } else if mapper_num == 28 {
-                // Action 53 always has 32 KiB of CHR RAM (four 8 KiB banks).
-                32 * 1024
-            } else {
-                8192
+            // headers state its size; otherwise the board decides.
+            let ram_size = match header.chr_ram_size {
+                0 => mapper::default_chr_ram_size(header.mapper),
+                stated => stated,
             };
             (vec![0u8; ram_size], true)
         } else {
             if offset + chr_size > data.len() {
                 return Err("ROM CHR data is truncated".into());
             }
-
             (data[offset..offset + chr_size].to_vec(), false)
         };
 
-        let (mapper_kind, mapper): (MapperKind, Box<dyn Mapper>) = match mapper_num {
-            // Mapper 0 - NROM
-            0 => (MapperKind::Nrom, Box::new(NromMapper::new())),
-
-            // Mapper 2 - UxROM
-            2 => (MapperKind::Uxrom, Box::new(UxromMapper::new())),
-
-            // Mapper 3 - CNROM
-            3 => (MapperKind::Cnrom, Box::new(CnromMapper::new())),
-
-            // Mapper 66 - GxROM
-            66 => (MapperKind::Gxrom, Box::new(GxromMapper::new())),
-
-            // Mapper 7 - AxROM
-            7 => (MapperKind::Axrom, Box::new(AxromMapper::new())),
-
-            // Mapper 9 - MMC2
-            9 => (MapperKind::Mmc2, Box::new(Mmc2Mapper::new(vertical))),
-            1 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(vertical))),
-            4 => (MapperKind::Mmc3, Box::new(Mmc3Mapper::new(vertical))),
-            5 => (MapperKind::Mmc5, Box::new(Mmc5Mapper::new(vertical))),
-
-            // Discrete-logic boards and MMC3 relatives.
-            11 => (MapperKind::ColorDreams, Box::new(ColorDreamsMapper::new())),
-            // Mapper 34 holds two unrelated boards. NES 2.0 submapper 1
-            // is NINA-001 and 2 is BNROM (with bus conflicts); otherwise
-            // CHR RAM means BNROM and CHR ROM means NINA-001.
-            34 if submapper == 2 => (MapperKind::Bnrom, Box::new(BnromMapper::new(true))),
-            34 if submapper == 1 => (MapperKind::Nina001, Box::new(Nina001Mapper::new())),
-            34 if chr_ram => (MapperKind::Bnrom, Box::new(BnromMapper::new(false))),
-            34 => (MapperKind::Nina001, Box::new(Nina001Mapper::new())),
-            28 => (MapperKind::Action53, Box::new(Action53Mapper::new())),
-            69 => (MapperKind::Fme7, Box::new(Fme7Mapper::new())),
-            71 => (MapperKind::Camerica, Box::new(CamericaMapper::new())),
-            79 => (MapperKind::Nina03, Box::new(Nina03Mapper::new())),
-            87 => (MapperKind::Jaleco87, Box::new(Mapper87::new())),
-            118 => (MapperKind::TxSrom, Box::new(Mmc3Mapper::txsrom(vertical))),
-            140 => (MapperKind::Jaleco140, Box::new(Mapper140::new())),
-            180 => (MapperKind::Uxrom180, Box::new(Uxrom180Mapper::new())),
-            206 => (
-                MapperKind::Namco108,
-                Box::new(Mmc3Mapper::namco108(vertical)),
-            ),
-
-            n => {
-                return Err(format!("Unsupported mapper {}", n));
-            }
-        };
-
-        println!("Loaded ROM: {}", path);
-
-        println!(
-            "  Mapper: {}  PRG: {}KB  CHR: {}KB  RAM={}  Mirroring={}",
-            mapper_num,
-            prg_size / 1024,
-            chr_size / 1024,
+        let (mapper_kind, mapper) = mapper::create(&mapper::BoardInfo {
+            mapper: header.mapper,
+            submapper: header.submapper,
+            vertical: header.vertical,
             chr_ram,
-            if four_screen {
-                "four-screen"
-            } else if vertical {
-                "vertical"
-            } else {
-                "horizontal"
-            }
-        );
+            chr_len: chr.len(),
+        })?;
 
+        let four_screen = header.four_screen;
         let mirroring = if four_screen {
             Mirroring::FourScreen
         } else {
-            mapper.mirroring_override().unwrap_or(if vertical {
+            mapper.mirroring_override().unwrap_or(if header.vertical {
                 Mirroring::Vertical
             } else {
                 Mirroring::Horizontal
             })
         };
 
-        // Size of the battery file. MMC5 boards vary and the header is
-        // often wrong for them, so keep the full window there.
-        let save_size = if matches!(mapper_kind, MapperKind::Mmc5) {
-            PRG_RAM_SIZE
-        } else if nes2 {
-            match data[10] >> 4 {
-                0 => 8192,
-                shift => 64usize << shift,
-            }
-        } else if dirty_header {
-            8192
-        } else {
-            (data[8] as usize).max(1) * 8192
-        }
-        .clamp(8192, PRG_RAM_SIZE);
+        // Size of the battery file. Some boards (MMC5) vary and the
+        // header is often wrong for them, so they name their own size.
+        let save_size = mapper
+            .battery_ram_size()
+            .unwrap_or(header.save_size)
+            .clamp(8192, PRG_RAM_SIZE);
 
+        let save_path = if header.battery { save_path } else { None };
         let mut cartridge = Self {
             prg,
             chr,
             chr_ram,
             prg_ram: vec![0; PRG_RAM_SIZE],
-            battery_backed,
+            battery_backed: header.battery,
             save_size,
             save_path,
             four_screen,
             mapper_kind,
+            mapper_number: header.mapper,
+            header_vertical: header.vertical,
             mirroring_vertical: mirroring == Mirroring::Vertical,
             mirroring,
             mapper,
         };
-        if trainer {
+        if header.trainer {
             // The 512-byte trainer is mapped at $7000-$71FF.
             cartridge.prg_ram[0x1000..0x1200].copy_from_slice(&data[16..16 + 512]);
         }
@@ -385,25 +255,33 @@ impl Cartridge {
 
             // $8000-$FFFF: mapper registers.
             0x8000..=0xffff => {
-                let ram_slot = self.mapper.prg_slot_is_ram(addr);
-                if ram_slot {
+                if self.mapper.prg_slot_is_ram(addr) {
                     self.cpu_write_prg_slot(addr, value);
                 } else {
                     self.mapper.cpu_write(&self.prg, addr, value);
                 }
-
-                // Some mappers (e.g. MMC2/MMC4) can switch
-                // mirroring at runtime via a CPU-mapped register
-                // rather than it being fixed by the iNES header,
-                // so re-sync it after every register write.
-                // (Four-screen boards have fixed mirroring.)
-                if let (false, Some(mirroring)) =
-                    (self.four_screen, self.mapper.mirroring_override())
-                {
-                    self.mirroring_vertical = mirroring == Mirroring::Vertical;
-                    self.mirroring = mirroring;
-                }
             }
+        }
+
+        // Any register write may have changed the mapper's mirroring.
+        if addr >= 0x4100 {
+            self.sync_mirroring();
+        }
+    }
+
+    /// Some mappers (e.g. MMC1, MMC2, AxROM, FME-7, Action 53) switch
+    /// mirroring at runtime through a CPU-mapped register rather than
+    /// leaving it to the iNES header, so it is re-read after every
+    /// write that can reach a mapper, whichever address range the
+    /// board decodes its registers in. Four-screen boards have fixed
+    /// mirroring.
+    fn sync_mirroring(&mut self) {
+        if self.four_screen {
+            return;
+        }
+        if let Some(mirroring) = self.mapper.mirroring_override() {
+            self.mirroring_vertical = mirroring == Mirroring::Vertical;
+            self.mirroring = mirroring;
         }
     }
 
@@ -458,7 +336,7 @@ impl Cartridge {
     ) -> u8 {
         self.mapper
             .background_chr_read(&self.chr, addr, x, y, separate_bg_regs, nt)
-            .unwrap_or_else(|| self.mapper.chr_read(&self.chr, addr))
+            .unwrap_or_else(|| self.mapper.chr_read(&self.chr, addr & 0x1fff))
     }
     pub(crate) fn bg_palette(&self, x: usize, y: usize, nt: (usize, usize)) -> Option<u8> {
         self.mapper.ppu_palette_for_split(x, y, nt)
@@ -466,25 +344,25 @@ impl Cartridge {
 
     #[allow(dead_code)] // Direct cartridge access is used by mapper-level tests.
     pub fn chr_read(&self, addr: u16) -> u8 {
-        self.mapper.chr_read(&self.chr, addr)
+        self.mapper.chr_read(&self.chr, addr & 0x1fff)
     }
 
     pub(crate) fn chr_io_read(&self, addr: u16) -> u8 {
-        self.mapper.chr_io_read(&self.chr, addr)
+        self.mapper.chr_io_read(&self.chr, addr & 0x1fff)
     }
     pub(crate) fn sprite_chr_read(&self, addr: u16) -> u8 {
-        self.mapper.chr_read(&self.chr, addr)
+        self.mapper.chr_read(&self.chr, addr & 0x1fff)
     }
 
     #[allow(dead_code)] // Direct cartridge access is used by mapper-level tests.
     pub fn chr_write(&mut self, addr: u16, value: u8) {
         self.mapper
-            .chr_write(&mut self.chr, addr, value, self.chr_ram);
+            .chr_write(&mut self.chr, addr & 0x1fff, value, self.chr_ram);
     }
 
     pub(crate) fn chr_io_write(&mut self, addr: u16, value: u8) {
         self.mapper
-            .chr_io_write(&mut self.chr, addr, value, self.chr_ram);
+            .chr_io_write(&mut self.chr, addr & 0x1fff, value, self.chr_ram);
     }
 
     pub(crate) fn clock_scanline(&mut self) {

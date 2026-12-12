@@ -862,3 +862,158 @@ fn action53_chr_ram_banks_and_mirroring() {
     action53(&mut cart, 0x00, 0x11);
     assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
 }
+
+// ---- mapper-agnostic robustness --------------------------------------
+
+/// Small deterministic generator so the sweep below is repeatable.
+struct XorShift(u32);
+
+impl XorShift {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0
+    }
+}
+
+/// Whatever the board and however trimmed or oddly sized the dump, the
+/// CPU and PPU sides of every supported mapper must never panic, no
+/// matter what a game (or a runaway program) writes to the bus.
+#[test]
+fn every_supported_mapper_survives_odd_rom_sizes_and_hostile_writes() {
+    for &(mapper, name) in super::SUPPORTED_MAPPERS {
+        for prg_units in [1u8, 2, 3, 4, 8, 16] {
+            for chr_units in [0u8, 1, 2, 3, 8] {
+                let mut cart = make_cart(mapper as u8, prg_units, chr_units, false);
+                let mut rng = XorShift(0x9e37_79b9 ^ (mapper as u32) << 8 ^ prg_units as u32);
+                for round in 0..400 {
+                    // Register writes anywhere a board might decode them.
+                    let addr = match rng.next() % 4 {
+                        0 => 0x4100 + (rng.next() % 0x1f00) as u16,
+                        1 => 0x6000 + (rng.next() % 0x2000) as u16,
+                        _ => 0x8000 + (rng.next() % 0x8000) as u16,
+                    };
+                    let value = rng.next() as u8;
+                    cart.cpu_write(addr, value);
+                    if round % 3 == 0 {
+                        cart.cpu_write_consecutive(addr, value);
+                    }
+
+                    for _ in 0..16 {
+                        let read = 0x4020 + (rng.next() % 0xbfe0) as u16;
+                        let _ = cart.cpu_read(read);
+                        let _ = cart.cpu_read_mut(read);
+                    }
+                    for _ in 0..16 {
+                        let chr_addr = (rng.next() % 0x2000) as u16;
+                        let _ = cart.chr_read(chr_addr);
+                        let _ = cart.chr_io_read(chr_addr);
+                        let _ = cart.sprite_chr_read(chr_addr);
+                        cart.chr_write(chr_addr, rng.next() as u8);
+                        cart.chr_io_write(chr_addr, rng.next() as u8);
+                    }
+                    cart.clock_scanline();
+                    cart.clock_cpu(1 + rng.next() % 200);
+                    let _ = cart.irq_pending();
+                }
+                // Mirroring must always resolve to something the PPU knows.
+                let _ = (name, cart.mirroring);
+            }
+        }
+    }
+}
+
+/// PPU pattern-table addresses past $1FFF (a buggy caller) are folded
+/// into range instead of indexing past the end of CHR.
+#[test]
+fn chr_addresses_are_masked_to_the_pattern_table_range() {
+    for mapper in [0u8, 3, 66, 69] {
+        let cart = make_cart(mapper, 4, 4, false);
+        assert_eq!(cart.chr_read(0x2000), cart.chr_read(0x0000));
+        assert_eq!(cart.chr_io_read(0xffff), cart.chr_io_read(0x1fff));
+    }
+}
+
+#[test]
+fn unsupported_mapper_error_names_the_mapper_and_lists_supported_ones() {
+    let mut data = raw_ines(2, 1, 0xf0, 0xf0); // mapper 255
+    data[8] = 0;
+    let error = load_image(&data)
+        .err()
+        .expect("mapper 255 is not supported");
+    assert!(error.starts_with("Unsupported mapper 255"), "{error}");
+    assert!(error.contains("34") && error.contains("69"), "{error}");
+}
+
+// ---- header parsing ---------------------------------------------------
+
+#[test]
+fn header_parses_ines_and_nes2_fields() {
+    use super::header::RomHeader;
+
+    let ines = RomHeader::parse(&raw_ines(2, 1, 0x23, 0x00)).unwrap();
+    assert_eq!(ines.mapper, 2);
+    assert!(ines.vertical && ines.battery && !ines.trainer);
+    assert_eq!((ines.prg_size(), ines.chr_size()), (0x8000, 0x2000));
+    assert_eq!(ines.save_size, 8192);
+
+    // NES 2.0: mapper 0x122 (bits 8-11 in byte 8), submapper 2, CHR RAM 8 KiB.
+    let mut nes2 = raw_ines(1, 0, 0x20, 0x28);
+    nes2[8] = 0x21; // submapper 2, mapper bits 8-11 = 1
+    nes2[11] = 0x07; // 64 << 7 = 8 KiB
+    let header = RomHeader::parse(&nes2).unwrap();
+    assert_eq!(header.mapper, 0x122);
+    assert_eq!(header.submapper, 2);
+    assert_eq!(header.chr_ram_size, 8192);
+
+    assert!(RomHeader::parse(b"NOPE").is_err());
+    assert!(RomHeader::parse(&raw_ines(0, 1, 0, 0)).is_err());
+}
+
+// ---- mapper 34 board detection ---------------------------------------
+
+/// 128 KiB mapper-34 image whose 32 KiB PRG banks start with their bank
+/// number + 1, with `chr_units` 8 KiB CHR units (unit n filled with n).
+fn mapper_34_image(chr_units: u8, submapper: u8) -> Vec<u8> {
+    let nes2 = submapper != 0;
+    // Mapper 34 = 0x22: low nibble in flags 6, high nibble in flags 7.
+    let mut data = raw_ines(8, chr_units, 0x20, 0x20 | if nes2 { 0x08 } else { 0x00 });
+    data[8] = submapper << 4;
+    for bank in 0..4usize {
+        data[16 + bank * 0x8000] = bank as u8 + 1;
+    }
+    let chr_start = 16 + 8 * 0x4000;
+    for unit in 0..chr_units as usize {
+        data[chr_start + unit * 0x2000..chr_start + (unit + 1) * 0x2000].fill(unit as u8);
+    }
+    data
+}
+
+#[test]
+fn bnrom_with_a_single_8k_chr_rom_is_not_mistaken_for_nina_001() {
+    use super::MapperKind;
+    let mut cart = load_image(&mapper_34_image(1, 0)).unwrap();
+    assert!(matches!(cart.mapper_kind, MapperKind::Bnrom));
+    assert_eq!(cart.cpu_read(0x8000), 1);
+    cart.cpu_write(0x8000, 3);
+    assert_eq!(cart.cpu_read(0x8000), 4);
+    // The CHR ROM stays readable and fixed.
+    assert_eq!(cart.chr_read(0x0123), 0);
+}
+
+#[test]
+fn banked_chr_rom_over_8k_selects_nina_001() {
+    use super::MapperKind;
+    let mut cart = load_image(&mapper_34_image(4, 0)).unwrap();
+    assert!(matches!(cart.mapper_kind, MapperKind::Nina001));
+    // Registers live in the $6000 window; writes to $8000 do nothing.
+    cart.cpu_write(0x8000, 2);
+    assert_eq!(cart.cpu_read(0x8000), 1);
+    cart.cpu_write(0x7ffd, 2);
+    assert_eq!(cart.cpu_read(0x8000), 3);
+    cart.cpu_write(0x7ffe, 3); // 4 KiB bank 3 = second half of unit 1
+    cart.cpu_write(0x7fff, 4); // 4 KiB bank 4 = first half of unit 2
+    assert_eq!(cart.chr_read(0x0000), 1);
+    assert_eq!(cart.chr_read(0x1000), 2);
+}

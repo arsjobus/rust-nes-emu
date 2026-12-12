@@ -51,8 +51,9 @@ Games which have mappers as:
 - Mapper 66 (GxROM)
 - Mapper 11 (Color Dreams)
 - Mapper 28 (Action 53) - PRG modes and outer banks, 32 KiB CHR RAM, mirroring
-- Mapper 34 (BNROM / NINA-001) - NES 2.0 submappers select the board; BNROM
-  bus conflicts are modelled for submapper 2
+- Mapper 34 (BNROM / NINA-001) - NES 2.0 submappers select the board; without
+  one, banked CHR ROM over 8 KiB means NINA-001 and CHR RAM or a single 8 KiB
+  CHR ROM means BNROM. BNROM bus conflicts are modelled for submapper 2
 - Mapper 69 (Sunsoft FME-7) - PRG/CHR banking, ROM/RAM at `$6000`, mirroring and
   the cycle-driven IRQ counter (Sunsoft 5B expansion audio is not emulated)
 - Mapper 71 (Camerica/Codemasters)
@@ -108,7 +109,7 @@ SDL2 is built from source and linked statically through the Rust SDL2 bindings. 
 │   ├── recorder.rs        # Audio/video recording
 │   ├── video.rs           # Window and frame presentation
 │   ├── apu/               # Audio processing unit channels and timing
-│   ├── cartridge/         # ROM loading and mapper implementations
+│   ├── cartridge/         # iNES header, Cartridge, and mapper/ (one module per board)
 │   ├── cpu/               # CPU core, instructions, and addressing
 │   ├── input/             # Keyboard, controller, and input mapping
 │   ├── ppu/               # Picture processing and rendering
