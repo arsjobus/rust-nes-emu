@@ -18,7 +18,7 @@ The currently documented supported mapper numbers are **0 (NROM), 2 (UxROM), 9 (
 - [X] **Mapper 4 — MMC3:** PRG/CHR banking, mirroring, RAM protection, and scanline IRQ timing.
 - [X] **Mapper 3 — CNROM:** CHR bank switching and bus-conflict behavior where required by the board.
 - [X] **Mapper 7 — AxROM:** PRG banking and one-screen mirroring.
-- [ ] **Additional common mappers:** prioritize based on test ROM availability and requested games; candidates include 11 (Color Dreams), 23/25 (VRC), and 71 (Camerica).
+- [ ] **Additional common mappers:** prioritize based on test ROM availability and requested games; candidates include 23/25 (VRC) and Sunsoft 5B expansion audio for mapper 69. Mappers 28 (Action 53), 34 (BNROM/NINA-001), 69 (FME-7), 11 and 71 are implemented.
 - [ ] **ROM format coverage:** improve NES 2.0 header parsing and report unsupported board variants or malformed images clearly.
 
 ## Accuracy and reliability

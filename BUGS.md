@@ -36,7 +36,7 @@ Open issues found by the community ROM regression suite. Re-run `./scripts/run_r
 
 - **PAL:** `pal_apu_tests` 01-03 pass and 04-11 fail (NTSC timing only).
 - **Dot-accurate PPU writes:** `scanline/scanline.nes` shows errors in every area; it needs mid-scanline `$2001/$2000/$2005/$2006` effects that a scanline renderer cannot produce.
-- **Mappers:** `m22chrbankingtest`, `other/test28.nes` and `other/Streemerz_bundle.nes` stop with "Unsupported mapper 22/28".
+- **Mappers:** `m22chrbankingtest` stops with "Unsupported mapper 22". `other/test28.nes` and `other/Streemerz_bundle.nes` now load (mapper 28, Action 53) but their results are not yet verified.
 - **`dmc_tests`** (`status`, `status_irq`, `latency`, `buffer_retained`) report only by beeps; the harness cannot score them yet, so they end in a `JMP *` loop with a blank screen and no verdict.
 
 ### Follow-up sweep (2026-10-03, second pass)

@@ -50,7 +50,11 @@ Games which have mappers as:
 - Mapper 9 (MMC2)
 - Mapper 66 (GxROM)
 - Mapper 11 (Color Dreams)
-- Mapper 34 (BNROM / NINA-001)
+- Mapper 28 (Action 53) - PRG modes and outer banks, 32 KiB CHR RAM, mirroring
+- Mapper 34 (BNROM / NINA-001) - NES 2.0 submappers select the board; BNROM
+  bus conflicts are modelled for submapper 2
+- Mapper 69 (Sunsoft FME-7) - PRG/CHR banking, ROM/RAM at `$6000`, mirroring and
+  the cycle-driven IRQ counter (Sunsoft 5B expansion audio is not emulated)
 - Mapper 71 (Camerica/Codemasters)
 - Mapper 79 (NINA-03/06)
 - Mapper 87 (Jaleco/Konami CHR latch)

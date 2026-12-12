@@ -1,12 +1,16 @@
 use std::{fs, path::PathBuf};
 
+mod action53;
 mod discrete;
+mod fme7;
 mod mapper;
 
+use action53::Action53Mapper;
 use discrete::{
     BnromMapper, CamericaMapper, ColorDreamsMapper, Mapper87, Mapper140, Nina001Mapper,
     Nina03Mapper, Uxrom180Mapper,
 };
+use fme7::Fme7Mapper;
 
 pub use mapper::{
     AxromMapper, CnromMapper, GxromMapper, Mapper, Mirroring, Mmc1Mapper, Mmc2Mapper, Mmc3Mapper,
@@ -36,6 +40,8 @@ pub enum MapperKind {
     Uxrom180,
     Namco108,
     TxSrom,
+    Fme7,
+    Action53,
 }
 
 pub struct Cartridge {
@@ -91,6 +97,7 @@ impl Cartridge {
         // NES 2.0) the high nibble in flags 7 is ignored.
         let nes2 = flags7 & 0x0c == 0x08;
         let dirty_header = !nes2 && data[12..16].iter().any(|&b| b != 0);
+        let submapper = if nes2 { data[8] >> 4 } else { 0 };
         let mut mapper_num: u16 = if dirty_header {
             (flags6 >> 4) as u16
         } else {
@@ -151,6 +158,9 @@ impl Cartridge {
             let ram_shift = if nes2 { data[11] & 0x0f } else { 0 };
             let ram_size = if ram_shift > 0 {
                 (64usize << ram_shift).max(8192)
+            } else if mapper_num == 28 {
+                // Action 53 always has 32 KiB of CHR RAM (four 8 KiB banks).
+                32 * 1024
             } else {
                 8192
             };
@@ -187,8 +197,15 @@ impl Cartridge {
 
             // Discrete-logic boards and MMC3 relatives.
             11 => (MapperKind::ColorDreams, Box::new(ColorDreamsMapper::new())),
-            34 if chr_ram => (MapperKind::Bnrom, Box::new(BnromMapper::new())),
+            // Mapper 34 holds two unrelated boards. NES 2.0 submapper 1
+            // is NINA-001 and 2 is BNROM (with bus conflicts); otherwise
+            // CHR RAM means BNROM and CHR ROM means NINA-001.
+            34 if submapper == 2 => (MapperKind::Bnrom, Box::new(BnromMapper::new(true))),
+            34 if submapper == 1 => (MapperKind::Nina001, Box::new(Nina001Mapper::new())),
+            34 if chr_ram => (MapperKind::Bnrom, Box::new(BnromMapper::new(false))),
             34 => (MapperKind::Nina001, Box::new(Nina001Mapper::new())),
+            28 => (MapperKind::Action53, Box::new(Action53Mapper::new())),
+            69 => (MapperKind::Fme7, Box::new(Fme7Mapper::new())),
             71 => (MapperKind::Camerica, Box::new(CamericaMapper::new())),
             79 => (MapperKind::Nina03, Box::new(Nina03Mapper::new())),
             87 => (MapperKind::Jaleco87, Box::new(Mapper87::new())),
@@ -316,7 +333,9 @@ impl Cartridge {
 
             // $6000-$7FFF: PRG RAM.
             0x6000..=0x7fff => {
-                if self.mapper.prg_ram_enabled() {
+                if let Some(value) = self.mapper.cpu_read_ram_window(&self.prg, addr) {
+                    value
+                } else if self.mapper.prg_ram_enabled() {
                     self.prg_ram[self.mapper.cpu_ram_index(addr) % self.prg_ram.len()]
                 } else {
                     0
@@ -470,6 +489,9 @@ impl Cartridge {
 
     pub(crate) fn clock_scanline(&mut self) {
         self.mapper.clock_scanline();
+    }
+    pub(crate) fn clock_cpu(&mut self, cycles: u32) {
+        self.mapper.clock_cpu(cycles);
     }
     pub(crate) fn irq_pending(&self) -> bool {
         self.mapper.irq_pending()

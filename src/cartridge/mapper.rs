@@ -42,6 +42,16 @@ pub trait Mapper {
 
     fn clock_scanline(&mut self) {}
 
+    /// Called with the number of CPU cycles that just elapsed, for
+    /// mappers with cycle-driven counters (e.g. the FME-7 IRQ).
+    fn clock_cpu(&mut self, _cycles: u32) {}
+
+    /// Mappers that can map PRG ROM into the `$6000-$7FFF` window
+    /// (FME-7) return the byte here; `None` falls back to PRG RAM.
+    fn cpu_read_ram_window(&self, _prg: &[u8], _addr: u16) -> Option<u8> {
+        None
+    }
+
     fn irq_pending(&self) -> bool {
         false
     }

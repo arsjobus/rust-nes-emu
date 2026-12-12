@@ -11,6 +11,9 @@ fn low_addresses_do_not_panic_on_any_mapper() {
         make_cart(7, 8, 1, false),
         make_cart(9, 8, 8, false),
         make_cart(4, 8, 8, false),
+        make_cart(28, 16, 0, false),
+        make_cart(34, 4, 0, false),
+        make_cart(69, 8, 8, false),
     ];
 
     for cart in carts.iter() {
@@ -680,4 +683,182 @@ fn mmc3_prg_and_chr_banking_in_both_modes() {
     assert_eq!(cart.chr_read(0x1000), 1);
     assert_eq!(cart.chr_read(0x1400), 1);
     assert_eq!(cart.chr_read(0x0000), 2);
+}
+
+// ---- mapper 34 (BNROM / NINA-001) ------------------------------------
+
+/// 128 KiB BNROM image (four 32 KiB banks) in NES 2.0 form with the
+/// given submapper. Bank 0 starts with 0x01 at $8000 so a write of 2
+/// there is changed by a bus conflict; offset $100 of every bank holds
+/// 0x10 + bank number.
+fn bnrom_image(submapper: u8) -> Vec<u8> {
+    let mut data = raw_ines(8, 0, 0x20, 0x28);
+    data[8] = submapper << 4;
+    data[16] = 0x01;
+    for bank in 0..4usize {
+        data[16 + bank * 0x8000 + 0x100] = 0x10 + bank as u8;
+    }
+    data
+}
+
+#[test]
+fn mapper_34_submapper_selects_the_board() {
+    use super::MapperKind;
+    let cart = load_image(&bnrom_image(2)).unwrap();
+    assert!(matches!(cart.mapper_kind, MapperKind::Bnrom));
+    let cart = load_image(&bnrom_image(1)).unwrap();
+    assert!(matches!(cart.mapper_kind, MapperKind::Nina001));
+    // Without a submapper CHR RAM still means BNROM.
+    let cart = load_image(&bnrom_image(0)).unwrap();
+    assert!(matches!(cart.mapper_kind, MapperKind::Bnrom));
+}
+
+#[test]
+fn bnrom_submapper_2_models_bus_conflicts() {
+    let mut cart = load_image(&bnrom_image(2)).unwrap();
+    cart.cpu_write(0x8000, 2); // 2 & rom(0x01) = 0
+    assert_eq!(cart.cpu_read(0x8100), 0x10);
+
+    // The conflict-free default lets the written value win.
+    let mut cart = load_image(&bnrom_image(0)).unwrap();
+    cart.cpu_write(0x8000, 2);
+    assert_eq!(cart.cpu_read(0x8100), 0x12);
+}
+
+// ---- mapper 69 (Sunsoft FME-7) ---------------------------------------
+
+fn fme7(cart: &mut super::Cartridge, command: u8, value: u8) {
+    cart.cpu_write(0x8000, command);
+    cart.cpu_write(0xa000, value);
+}
+
+#[test]
+fn fme7_banks_prg_chr_and_mirroring() {
+    // 16 x 8 KiB PRG (each 16 KiB unit reads as its number), 8 x 8 KiB CHR.
+    let mut cart = make_cart(69, 8, 8, false);
+    fme7(&mut cart, 9, 4);
+    fme7(&mut cart, 10, 7);
+    fme7(&mut cart, 11, 2);
+    assert_eq!(cart.cpu_read(0x8000), 2);
+    assert_eq!(cart.cpu_read(0xa000), 3);
+    assert_eq!(cart.cpu_read(0xc000), 1);
+    assert_eq!(cart.cpu_read(0xe000), 7, "last bank is fixed");
+
+    fme7(&mut cart, 3, 24); // 1 KiB bank 24 => 8 KiB unit 3
+    assert_eq!(cart.chr_read(0x0c00), 3);
+    assert_eq!(cart.chr_read(0x0800), 0);
+
+    fme7(&mut cart, 12, 1);
+    assert_eq!(cart.mirroring, super::Mirroring::Horizontal);
+    fme7(&mut cart, 12, 0);
+    assert_eq!(cart.mirroring, super::Mirroring::Vertical);
+    fme7(&mut cart, 12, 3);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
+}
+
+#[test]
+fn fme7_6000_window_switches_between_rom_and_ram() {
+    let mut cart = make_cart(69, 8, 8, false);
+    fme7(&mut cart, 8, 6); // ROM bank 6 => unit 3
+    assert_eq!(cart.cpu_read(0x6000), 3);
+    cart.cpu_write(0x6000, 0x5a);
+    assert_eq!(cart.cpu_read(0x6000), 3, "ROM ignores writes");
+
+    fme7(&mut cart, 8, 0xc0); // RAM selected and enabled
+    cart.cpu_write(0x6000, 0x5a);
+    assert_eq!(cart.cpu_read(0x6000), 0x5a);
+
+    fme7(&mut cart, 8, 0x40); // RAM selected but disabled
+    assert_eq!(cart.cpu_read(0x6000), 0);
+    cart.cpu_write(0x6000, 0x11);
+    fme7(&mut cart, 8, 0xc0);
+    assert_eq!(cart.cpu_read(0x6000), 0x5a);
+}
+
+#[test]
+fn fme7_irq_fires_on_counter_wrap_and_is_acknowledged() {
+    let mut cart = make_cart(69, 8, 8, false);
+    fme7(&mut cart, 14, 2);
+    fme7(&mut cart, 15, 0);
+    fme7(&mut cart, 13, 0x81); // IRQ + counter enabled
+
+    cart.clock_cpu(2);
+    assert!(!cart.irq_pending(), "counter reached 0 but has not wrapped");
+    cart.clock_cpu(1);
+    assert!(cart.irq_pending());
+
+    fme7(&mut cart, 13, 0x81); // any write to $D acknowledges
+    assert!(!cart.irq_pending());
+
+    // A disabled counter does not run.
+    fme7(&mut cart, 14, 0);
+    fme7(&mut cart, 13, 0x01);
+    cart.clock_cpu(10);
+    assert!(!cart.irq_pending());
+}
+
+// ---- mapper 28 (Action 53) -------------------------------------------
+
+fn action53(cart: &mut super::Cartridge, register: u8, value: u8) {
+    cart.cpu_write(0x5000, register);
+    cart.cpu_write(0x8000, value);
+}
+
+#[test]
+fn action53_powers_on_with_the_last_bank_at_c000() {
+    // 16 x 16 KiB = 256 KiB.
+    let cart = make_cart(28, 16, 0, false);
+    assert_eq!(cart.cpu_read(0xc000), 15);
+}
+
+#[test]
+fn action53_prg_modes_and_outer_banks() {
+    let mut cart = make_cart(28, 16, 0, false);
+
+    // UNROM-like: 256 KiB game, $C000 fixed to its last bank.
+    action53(&mut cart, 0x80, 0x3c);
+    action53(&mut cart, 0x01, 5);
+    assert_eq!(cart.cpu_read(0x8000), 5);
+    assert_eq!(cart.cpu_read(0xc000), 15);
+
+    // 32 KiB mode: inner bank 3 => 16 KiB banks 6 and 7.
+    action53(&mut cart, 0x80, 0x30);
+    action53(&mut cart, 0x01, 3);
+    assert_eq!(cart.cpu_read(0x8000), 6);
+    assert_eq!(cart.cpu_read(0xc000), 7);
+
+    // $8000 fixed to the first bank, $C000 switchable.
+    action53(&mut cart, 0x80, 0x38);
+    action53(&mut cart, 0x81, 0);
+    action53(&mut cart, 0x01, 9);
+    assert_eq!(cart.cpu_read(0x8000), 0);
+    assert_eq!(cart.cpu_read(0xc000), 9);
+
+    // 32 KiB games selected by the outer bank register.
+    action53(&mut cart, 0x80, 0x00);
+    action53(&mut cart, 0x81, 3);
+    assert_eq!(cart.cpu_read(0x8000), 6);
+    assert_eq!(cart.cpu_read(0xc000), 7);
+}
+
+#[test]
+fn action53_chr_ram_banks_and_mirroring() {
+    let mut cart = make_cart(28, 16, 0, false);
+    action53(&mut cart, 0x00, 1);
+    cart.chr_write(0x0000, 0xaa);
+    action53(&mut cart, 0x00, 2);
+    assert_eq!(cart.chr_read(0x0000), 0, "bank 2 is a different 8 KiB");
+    action53(&mut cart, 0x00, 1);
+    assert_eq!(cart.chr_read(0x0000), 0xaa);
+
+    action53(&mut cart, 0x80, 0x32);
+    assert_eq!(cart.mirroring, super::Mirroring::Vertical);
+    action53(&mut cart, 0x80, 0x33);
+    assert_eq!(cart.mirroring, super::Mirroring::Horizontal);
+
+    // One-screen: bit 4 of CHR/inner PRG writes picks the page.
+    action53(&mut cart, 0x80, 0x30);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+    action53(&mut cart, 0x00, 0x11);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
 }

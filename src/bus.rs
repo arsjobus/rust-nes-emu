@@ -129,6 +129,7 @@ impl Bus {
                 self.dma_stall += Self::DMC_DMA_STALL;
             }
         }
+        self.ppu.cart.clock_cpu(cycles);
     }
 
     pub fn read(&mut self, addr: u16) -> u8 {

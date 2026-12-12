@@ -4,13 +4,13 @@
 
 use super::mapper::{Mapper, Mirroring};
 
-fn prg_read(prg: &[u8], bank_size: usize, bank: usize, addr: u16) -> u8 {
+pub(super) fn prg_read(prg: &[u8], bank_size: usize, bank: usize, addr: u16) -> u8 {
     let count = (prg.len() / bank_size).max(1);
     let offset = addr as usize & (bank_size - 1);
     prg[((bank % count) * bank_size + offset) % prg.len()]
 }
 
-fn chr_index(chr: &[u8], bank_size: usize, bank: usize, addr: u16) -> usize {
+pub(super) fn chr_index(chr: &[u8], bank_size: usize, bank: usize, addr: u16) -> usize {
     let count = (chr.len() / bank_size).max(1);
     ((bank % count) * bank_size + (addr as usize & (bank_size - 1))) % chr.len()
 }
@@ -54,13 +54,19 @@ impl Mapper for ColorDreamsMapper {
 }
 
 /// Mapper 34 (BNROM) - $8000-$FFFF selects a 32 KiB PRG bank, CHR is RAM.
+/// With `bus_conflicts` (NES 2.0 submapper 2) the written value is ANDed
+/// with the ROM byte at the written address, as on the real board.
 pub struct BnromMapper {
     register: u8,
+    bus_conflicts: bool,
 }
 
 impl BnromMapper {
-    pub fn new() -> Self {
-        Self { register: 0 }
+    pub fn new(bus_conflicts: bool) -> Self {
+        Self {
+            register: 0,
+            bus_conflicts,
+        }
     }
 }
 
@@ -68,9 +74,13 @@ impl Mapper for BnromMapper {
     fn cpu_read(&self, prg: &[u8], addr: u16) -> u8 {
         prg_read(prg, 0x8000, self.register as usize, addr)
     }
-    fn cpu_write(&mut self, _prg: &[u8], addr: u16, value: u8) {
+    fn cpu_write(&mut self, prg: &[u8], addr: u16, value: u8) {
         if addr >= 0x8000 {
-            self.register = value;
+            self.register = if self.bus_conflicts {
+                value & prg_read(prg, 0x8000, self.register as usize, addr)
+            } else {
+                value
+            };
         }
     }
     fn chr_read(&self, chr: &[u8], addr: u16) -> u8 {
