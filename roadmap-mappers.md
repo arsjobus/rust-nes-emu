@@ -1,0 +1,292 @@
+# Mapper roadmap
+
+Goal: every mapper in `mapper::SUPPORTED` runs **exactly as the hardware does**, with no in-game
+glitches, crashes or silent mis-decoding, and every claim is backed by a test or a ROM result.
+
+This file is a working checklist. Work **one phase (one mapper) at a time**: tick boxes as they are
+done, put a phase down by leaving its `Status` line and unticked boxes as they are, and pick it up
+later from the first unticked box. Bugs found go into `BUGS.md` (next free `BUG-0NN`), and each fix
+gets a regression test named after the behaviour it protects.
+
+Primary reference for every phase: the [NESdev Wiki](https://www.nesdev.org/wiki/Nesdev_Wiki)
+(mapper page, its "Reference implementations" / "Tricky-to-emulate games" notes where they exist,
+and the NESdev forum threads linked from the page). ROM binaries are never committed
+(`tests/README.md`).
+
+## Resume point
+
+| Phase | Mapper(s) | Status |
+|------:|-----------|--------|
+| 0 | Cross-cutting: bus/cartridge routing, loader, tooling | in progress |
+| 1 | **Action 53 (28)** | code and tests done; waiting for ROM verification on a real `action_53_volume_1.nes` |
+| 2 | BNROM / NINA-001 (34) | not started |
+| 3 | Sunsoft FME-7 (69) | not started |
+| 4 | MMC1 (1) | not started |
+| 5 | MMC3 family (4, 118, 206) | not started |
+| 6 | NROM (0) | not started |
+| 7 | UxROM (2, 180) | not started |
+| 8 | CNROM (3) | not started |
+| 9 | AxROM (7) | not started |
+| 10 | GxROM (66) | not started |
+| 11 | Color Dreams (11) | not started |
+| 12 | Camerica / Codemasters (71) | not started |
+| 13 | NINA-03 / NINA-06 (79) | not started |
+| 14 | Jaleco (87, 140) | not started |
+| 15 | MMC2 (9) | not started |
+| 16 | MMC5 (5) | not started |
+| 17 | Backlog: mappers not supported yet | not started |
+
+Order rationale: boards with an open user report first (28, 34, 69), then the widely used boards
+with real complexity (1, 4), then the simple discrete boards, then the rare complex ones.
+
+## What "100% working" means (the exit gate for every phase)
+
+A phase is finished only when all of these hold for its mapper:
+
+- [ ] **Spec audit:** every register, bit, address decode, power-up value and reset behaviour on the
+      NESdev page is listed in the phase and matches the code.
+- [ ] **Hardware quirks:** bus conflicts, open bus, mirroring, PRG/CHR RAM and IRQ timing are handled
+      the way the board does, or the deviation is documented with a reason.
+- [ ] **Tests:** unit tests at `Cartridge` level, at least one test driven **through `Bus`/`Nes`**
+      (so address routing is covered), the wiki's reference formula as an oracle where one exists,
+      and the mapper is in the hostile-input sweep.
+- [ ] **ROMs:** every relevant test ROM passes, and at least one real game per board variant plays
+      through its first levels with no visible glitch (manual check, recorded in `BUGS.md`).
+- [ ] **Docs:** README row, `mapper/mod.rs` table, `ROADMAP.md` and `BUGS.md` updated.
+
+Each phase below repeats only what is specific to its mapper; the generic gate above applies to all.
+
+---
+
+## Phase 0 - Cross-cutting (do alongside any phase)
+
+Found while auditing Action 53: mapper tests drove `Cartridge::cpu_write` directly, so a bug in the
+bus in front of the cartridge went unnoticed.
+
+- [x] `$5000-$5015` is claimed for the MMC5 audio registers **only** when the board is an MMC5
+      (`Cartridge::has_mmc5_audio`); before, every board lost writes there (BUG-030).
+- [ ] Audit every other `Bus` arm in front of `$4020-$FFFF` for address ranges a mapper may decode
+      (`$4100`-`$5FFF` expansion registers, `$6000-$7FFF` windows) and add a through-the-bus test
+      per board that decodes below `$8000` (NINA-03, Jaleco 87/140, NINA-001, FME-7, MMC5, Action 53).
+- [ ] Reads of unmapped `$4020-$5FFF` return the open-bus value instead of `0`
+      (`Cartridge::cpu_read` says "0 is close enough"); check no mapper relies on the `0`.
+- [ ] Mapper-write trace for bug reports ("game still messed up"): optional env flag that prints
+      `frame, PC, address, value` for every write that reaches a mapper, so a report can be mapped to
+      the exact register sequence. Not implemented yet.
+- [ ] Define and test what `Nes::reset` does to mapper state per board (Action 53 and most discrete
+      boards keep it; check MMC1 shift register, MMC3 IRQ, FME-7 IRQ).
+- [ ] ROM loader: non-power-of-two PRG/CHR sizes, NES 2.0 size fields, PRG-RAM/CHR-RAM/battery sizes
+      taken from the header, trainer, and clear errors for unsupported variants (also in `ROADMAP.md`).
+- [ ] Bus conflicts: `ROADMAP.md` ticks "CNROM ... bus-conflict behavior where required", but only
+      BNROM (submapper 2) models them. Decide a policy (NES 2.0 submapper when present, a stated default
+      for iNES 1.0) and apply it per board in the phases below.
+- [ ] CI runs `cargo test` (mapper sweep and bus tests) and `./scripts/run_rom_tests.sh`.
+
+---
+
+## Phase 1 - Action 53 (iNES 28)
+
+Spec: <https://www.nesdev.org/wiki/Action_53_mapper> and its
+[Reference implementations](https://www.nesdev.org/wiki/Action_53_mapper/Reference_implementations).
+Code: `src/cartridge/mapper/action53.rs`. Status: **code and tests done; ROM verification pending.**
+
+Reported symptom: `action_53_volume_1.nes` works until Start is pressed, then seems to crash.
+
+### 1A - Spec audit
+
+- [x] Register select at `$5000-$5FFF`, bit 7 = user/supervisor, bit 0 = register; other bits ignored.
+- [x] `$00` CHR RAM bank (D1-D0), `$01` inner PRG bank (D3-D0), `$80` mode, `$81` outer PRG bank (8 bits).
+- [x] Mirroring: 0/1 one-screen lower/upper, 2 vertical, 3 horizontal; **D4 of writes to `$00`/`$01`
+      sets mirroring bit 0 only in the one-screen modes**; bit 0 of `$80` is the third place it is written.
+- [x] PRG: 32 KiB modes (0, 1), UNROM-like fixed `$8000` (2) and fixed `$C000` (3); outer size 32/64/128/256 KiB;
+      all 12 mode/size rows of the wiki table.
+- [x] **The fixed bank takes every bit of `$81` (not masked to the game size)**, as in the wiki's formula.
+- [x] No bus conflicts; no IRQ, audio or PRG RAM.
+- [x] Power-up: last 16 KiB at `$C000`; reset leaves the mapper state alone.
+- [x] CHR is always 32 KiB of RAM in four 8 KiB banks.
+- [ ] A write to `$4444` (a debugging address in the menu source; hardware ignores it) is harmless.
+
+### 1B - Bugs found and fixed
+
+- [x] **BUG-030** The bus gave `$5000-$5015` to the MMC5 audio registers for every board, so the register
+      select never reached the mapper: it stayed on register `$00`, and the `$80`/`$81`/`$01` writes that a
+      game launch needs were applied to the CHR register. This matches "works until Start". Fixed in
+      `src/bus.rs` and `Cartridge::has_mmc5_audio`.
+- [x] **BUG-031** In PRG modes 2 and 3 the fixed bank was derived from the *masked* outer bank, so
+      outer-bank values that do not line up with the game size (wiki: 16 KiB banks 1, 3 or 5 in `$C000`
+      mode, 128 KiB) gave the wrong bank.
+- [x] **BUG-032** A NES 2.0 header stating less than 32 KiB of CHR RAM made the four CHR banks alias each other
+      (breaks CNROM-style games such as the Vol. 3 game that needs 32 KiB). The size is now at least 32 KiB.
+- [ ] Non-power-of-two PRG images: the bank number wraps by modulo, so the power-up `$C000` bank is not the
+      last bank for such images (power-of-two builds, which a real cart always is, are unaffected). Decide:
+      wrap to the next power of two, or pin the last bank until the first `$80`/`$81` write.
+
+### 1C - Tests
+
+- [x] `action53_prg_banking_matches_the_reference_formula_in_every_mode` (oracle: the wiki formula, all 64
+      modes x 10 outer values x 16 inner banks x both halves)
+- [x] `action53_fixed_bank_takes_every_outer_bank_bit`
+- [x] `action53_register_select_decodes_bits_7_and_0_anywhere_in_5000_to_5fff`
+- [x] `action53_d4_picks_the_one_screen_page_only_in_one_screen_modes`
+- [x] `action53_has_four_distinct_chr_ram_banks_even_if_the_header_says_8k`
+- [x] `action53_has_no_bus_conflicts`
+- [x] Through the bus: `action53_register_select_reaches_the_mapper_through_the_bus`
+- [x] End to end: `action53_launcher_hands_over_to_the_game_through_the_reset_vector` (a launcher copies a stub
+      to RAM, selects `$81`/`$80` through `$5000`, jumps through `$FFFC` of the new bank)
+- [x] `mmc5_audio_registers_are_only_visible_on_an_mmc5_board` (the fix must not disturb MMC5)
+- [ ] Add mapper 28 with odd PRG sizes and a CHR-ROM header to the hostile-input sweep, if not already covered.
+- [ ] A test that `Nes::reset` leaves the Action 53 registers unchanged (needs the Phase 0 reset item).
+
+### 1D - ROM verification (needs files that are not in the repo)
+
+- [ ] `action_53_volume_1.nes`: from the menu, Start launches each of the first ten games; each runs for at
+      least a minute with correct graphics and input. Record the result and any failing game in `BUGS.md`.
+- [ ] Return to the menu if the build supports it (a reset into the menu with mapper state kept).
+- [ ] `other/test28.nes` and `other/Streemerz_bundle.nes` from the `nes-test-roms` collection (load, but are
+      unverified per `BUGS.md`), plus Tepples's *test28* and *Holy Mapperel* if available: the wiki says the
+      reference routine appears in both.
+- [ ] Volumes 2-4 and a NESDev Compo cart: exercises the BNROM, UNROM, AOROM and CNROM modes.
+- [ ] If any of these report through `$6000`, add them to `tests/rom-tests.tsv`.
+
+### 1E - Docs
+
+- [x] Module comment in `action53.rs` explains the formula, the select address and the bus requirement.
+- [x] `BUGS.md` entries for BUG-030 to BUG-032; `ROADMAP.md` links this file.
+
+**Done when:** 1D is ticked (or any failure there has become a new BUG item and been fixed).
+
+---
+
+## Phase 2 - BNROM / NINA-001 (iNES 34)
+
+Spec: <https://www.nesdev.org/wiki/BNROM> and the NINA-001 page. Code: `bnrom_nina001.rs`.
+Open report: `mosh_lift.nes` is still glitched after BUG-027; the fix has never been checked against that ROM.
+
+- [ ] Re-read both pages; write down the submapper rules (1 = NINA-001, 2 = BNROM) and the iNES 1.0 fallback.
+- [ ] Obtain `mosh_lift.nes`, run it with the Phase 0 mapper-write trace, and compare its register writes with
+      the board it is meant for (addresses, values, bus-conflict reliance).
+- [ ] Board detection for iNES 1.0 (CHR ROM above 8 KiB means NINA-001): list more known images and check each.
+- [ ] BNROM: 8-bit register (oversize BNROM, which the Action 53 menu also uses); bus conflicts are modelled
+      only for submapper 2, so decide the iNES 1.0 default and test a game that writes a conflicting value.
+- [ ] NINA-001: `$7FFD` PRG, `$7FFE/$7FFF` 4 KiB CHR banks; the same writes must still reach PRG RAM; check the
+      power-up bank values.
+- [ ] Mirroring is header-fixed on both boards; add a test that no write changes it.
+- [ ] Through-the-bus test for the `$7FFD-$7FFF` registers.
+- [ ] Game checks: `mosh_lift.nes` plus one BNROM and one NINA-001 title.
+
+## Phase 3 - Sunsoft FME-7 (iNES 69)
+
+Spec: the Sunsoft FME-7 page. Code: `fme7.rs`. Open report: `Bobl.nes`.
+
+- [ ] Command port `$8000-$9FFF` / parameter port `$A000-$BFFF`: decode of mirrored addresses and command masks.
+- [ ] PRG commands 9-11 (6-bit banks), `$E000-$FFFF` fixed to the last bank, `$6000` ROM/RAM window bits (RAM
+      select, RAM enable) and battery behaviour.
+- [ ] CHR: eight 1 KiB banks; mirroring command values 0-3.
+- [ ] IRQ: 16-bit down counter clocked every CPU cycle, enable bit vs counter-enable bit, acknowledge on a write
+      to command 13, wrap behaviour. The code advances the counter per instruction, so check how late the IRQ
+      can fire against Tepples's FME-7 timer test (mentioned on his wiki page).
+- [ ] Through-the-bus test that an FME-7 IRQ interrupts the CPU at the expected cycle.
+- [ ] Optional: Sunsoft 5B expansion audio (listed in `ROADMAP.md`).
+- [ ] Game check: `Bobl.nes`, then one more FME-7 game.
+
+## Phase 4 - MMC1 (iNES 1)
+
+Spec: the SxROM / MMC1 pages. Code: `mmc1.rs`.
+
+- [ ] Serial port: five-write shift, reset bit (`$80`) forcing PRG mode 3, ignore of the second write of a
+      read-modify-write instruction (already hooked through `ignores_consecutive_writes`; add a test through `Bus`).
+- [ ] PRG modes 0-3, 512 KiB SUROM outer bit from CHR bank 0, CHR 4 KiB/8 KiB modes with CHR RAM.
+- [ ] **PRG RAM banking for SOROM/SXROM** (CHR bank bits 2-3 select the RAM bank): not present in the code as read.
+- [ ] PRG RAM enable bit and the MMC1A / MMC1B difference; battery saves.
+- [ ] Power-up register state and what `Nes::reset` does to the shift register.
+- [ ] ROMs: whichever MMC1 test ROMs the collection holds, plus one game per board (SNROM, SOROM, SUROM, SXROM).
+
+## Phase 5 - MMC3 family (iNES 4, 118, 206)
+
+Spec: the MMC3 page, TxSROM (118), Namco 108 (206). Code: `mmc3.rs`. Known: `BUGS.md` OPEN-004.
+
+- [ ] Register decode (even/odd addresses), PRG/CHR banking modes, mirroring, four-screen boards.
+- [ ] IRQ: reload, latch, enable/disable, **revision A vs B** (`mmc3_irq_tests` 5 fails by design today).
+- [ ] A12 clocking: the scanline renderer cannot produce edges on the exact dots (OPEN-004). Decide whether
+      to model per-fetch A12 with the low-pass filter, and what it needs from the PPU.
+- [ ] MMC6 (NES 2.0 submapper): 1 KiB PRG RAM with the split enable bits (`6-MMC6` fails today).
+- [ ] TxSROM (118): per-nametable CIRAM selection from CHR bank bit 7; Namco 108 (206): no IRQ, no mirroring.
+- [ ] PRG RAM protection and battery behaviour.
+- [ ] ROMs: `mmc3_test`, `mmc3_test_2`, `mmc3_irq_tests`; games: split-screen titles for IRQ-visible glitches.
+
+## Phase 6 - NROM (iNES 0)
+
+- [ ] 16 KiB mirroring into `$C000`, 32 KiB direct; ignored extra PRG; CHR ROM vs RAM.
+- [ ] Family BASIC style PRG RAM at `$6000-$7FFF` and battery.
+- [ ] Mirroring from the header (horizontal, vertical, four-screen) through the PPU path.
+
+## Phase 7 - UxROM (iNES 2, 180)
+
+- [ ] Bank register width (3 bits UNROM, 4 bits UOROM) and wrap on small ROMs; `$C000` fixed (2) / `$8000` fixed (180).
+- [ ] Bus conflicts: check what the NES 2.0 submapper rules say and implement per the Phase 0 policy.
+- [ ] CHR RAM 8 KiB; mirroring from the header.
+- [ ] Games: one mapper-2 and one mapper-180 title.
+
+## Phase 8 - CNROM (iNES 3)
+
+- [ ] CHR bank register width and oversize CNROM; **bus conflicts are claimed in `ROADMAP.md` but not modelled**.
+- [ ] Read the CNROM page and the "Tricky-to-emulate games" notes that mention it, and test each.
+- [ ] CNROM with CHR RAM (used by Action 53 CNROM mode; see Phase 1).
+
+## Phase 9 - AxROM (iNES 7)
+
+- [ ] `README.md` marks it "partial": find out what is missing and either finish it or remove the marker.
+- [ ] 3-bit PRG bank, bit 4 one-screen page, bus conflicts per board (AMROM / ANROM / AOROM).
+- [ ] Games with timing-sensitive rendering as sanity checks.
+
+## Phase 10 - GxROM (iNES 66)
+
+- [ ] PRG bits 4-5, CHR bits 0-1, bus conflicts, small-ROM wrap, mirroring from the header.
+
+## Phase 11 - Color Dreams (iNES 11)
+
+- [ ] PRG bits 0-1, CHR bits 4-7, bus conflicts, small-ROM wrap.
+
+## Phase 12 - Camerica / Codemasters (iNES 71)
+
+- [ ] 16 KiB switchable `$8000`, fixed last bank `$C000`; register width.
+- [ ] The single-screen select at `$9000-$9FFF` (only some Codemasters boards have it): check which board variants
+      use it and whether the NES 2.0 submapper should gate it.
+
+## Phase 13 - NINA-03 / NINA-06 (iNES 79)
+
+- [ ] Register decode at `$4100-$5FFF` (the code uses `addr & 0xE100 == 0x4100`): verify against the wiki, add a
+      through-the-bus test, and check all address bits not decoded.
+- [ ] PRG bit 3, CHR bits 0-2; power-up values.
+
+## Phase 14 - Jaleco (iNES 87, 140)
+
+- [ ] Mapper 87: CHR bit swap at `$6000-$7FFF`; mapper 140: PRG bits 4-5 / CHR bits 0-3.
+- [ ] `README.md` marks 140 "partial": find out what is missing.
+- [ ] Through-the-bus tests for the `$6000-$7FFF` registers; PRG RAM must not shadow them wrongly.
+
+## Phase 15 - MMC2 (iNES 9)
+
+- [ ] CHR latches triggered by the `$0FD8/$0FE8` and `$1FD8-$1FDF/$1FE8-$1FEF` tile fetches: check the renderer
+      calls the mapper at the right moment (including sprite fetches and `$2007` reads).
+- [ ] PRG 8 KiB switchable plus three fixed banks; mirroring register.
+- [ ] Game check: the one big MMC2 title, watching for flickering CHR.
+
+## Phase 16 - MMC5 (iNES 5)
+
+- [ ] Register-by-register audit of `$5100-$5206` and `$5C00-$5FFF` against the MMC5 page: PRG/CHR modes, PRG RAM
+      banking and protection, ExRAM modes, fill mode, split screen, multiplier, scanline IRQ and in-frame flag.
+- [ ] Expansion audio (pulse x2 and PCM at `$5000-$5015`): its through-the-bus path is now MMC5-only (BUG-030),
+      keep that test.
+- [ ] Battery RAM size (`battery_ram_size`) against the header.
+- [ ] ROMs: any MMC5 test ROM in the collection, plus the games that use ExRAM and split screens.
+
+## Phase 17 - Backlog: mappers not supported yet
+
+Each needs a spec audit, tests and ROM check before it is added to `SUPPORTED`; prioritise by requested games.
+
+- [ ] 10 (MMC4)
+- [ ] 22 (the `m22chrbankingtest` ROM in `BUGS.md` stops with "Unsupported mapper 22")
+- [ ] 21 / 23 / 25 (VRC2/VRC4)
+- [ ] 24 / 26 (VRC6)
+- [ ] 19, 33, 48, 65, 68, 75, 78, 152, 184, 228, 232

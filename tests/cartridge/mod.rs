@@ -863,6 +863,166 @@ fn action53_chr_ram_banks_and_mirroring() {
     assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
 }
 
+/// The NESdev wiki's reference formula ("Action 53 mapper / Reference
+/// implementations") for the 16 KiB PRG bank on A20-A14. `a14` is CPU
+/// A14, `mode`/`outer`/`inner` the last values written to `$80`/`$81`/`$01`.
+fn action53_reference_bank(a14: usize, mode: u8, outer: u8, inner: u8) -> usize {
+    let outer_bank = (outer as usize) << 1;
+    let mut bank_mode = (mode as usize & 0x3f) >> 2;
+    let mut current = inner as usize & 0x0f;
+    if (bank_mode ^ a14) & 3 == 2 {
+        bank_mode = 0; // inside the fixed bank of an UNROM mode
+    }
+    if bank_mode & 2 == 0 {
+        current = (current << 1) | a14; // 32 KiB mode
+    }
+    let mask = (2usize << ((bank_mode >> 2) & 3)) - 1;
+    (current & mask) | (outer_bank & !mask)
+}
+
+#[test]
+fn action53_prg_banking_matches_the_reference_formula_in_every_mode() {
+    // 128 x 16 KiB = 2 MiB, each bank filled with its own number.
+    let mut cart = make_cart(28, 128, 0, false);
+    for mode in 0..0x40u8 {
+        for outer in [0x00u8, 0x01, 0x02, 0x03, 0x07, 0x2a, 0x3c, 0x3f, 0x55, 0xff] {
+            action53(&mut cart, 0x80, mode);
+            action53(&mut cart, 0x81, outer);
+            for inner in 0..16u8 {
+                action53(&mut cart, 0x01, inner);
+                for (a14, addrs) in [(0usize, [0x8000u16, 0xbfff]), (1, [0xc000, 0xffff])] {
+                    let expected = (action53_reference_bank(a14, mode, outer, inner) % 128) as u8;
+                    for addr in addrs {
+                        assert_eq!(
+                            cart.cpu_read(addr),
+                            expected,
+                            "mode {mode:#04x} outer {outer:#04x} inner {inner} addr {addr:#06x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn action53_fixed_bank_takes_every_outer_bank_bit() {
+    let mut cart = make_cart(28, 16, 0, false);
+
+    // 128 KiB game, UNROM #2 style: the fixed $C000 bank is 16 KiB
+    // bank 1, 3, 5 or 7 depending on the outer bank register.
+    action53(&mut cart, 0x80, 0x2c);
+    for (outer, bank) in [(0u8, 1u8), (1, 3), (2, 5), (3, 7)] {
+        action53(&mut cart, 0x81, outer);
+        assert_eq!(cart.cpu_read(0xc000), bank, "outer {outer}");
+    }
+
+    // The switchable half stays inside the game's 128 KiB.
+    action53(&mut cart, 0x81, 3);
+    action53(&mut cart, 0x01, 1);
+    assert_eq!(cart.cpu_read(0x8000), 1);
+
+    // UNROM #180 style: $8000 fixed to bank 0, 2, 4 or 6.
+    action53(&mut cart, 0x80, 0x28);
+    for (outer, bank) in [(0u8, 0u8), (1, 2), (2, 4), (3, 6)] {
+        action53(&mut cart, 0x81, outer);
+        assert_eq!(cart.cpu_read(0x8000), bank, "outer {outer}");
+    }
+}
+
+#[test]
+fn action53_register_select_decodes_bits_7_and_0_anywhere_in_5000_to_5fff() {
+    let mut cart = make_cart(28, 16, 0, false);
+
+    // Bits 6-1 of the select value are ignored, and any address in
+    // $5000-$5FFF will do.
+    cart.cpu_write(0x5fff, 0x7f); // register $01
+    cart.cpu_write(0x8000, 3);
+    assert_eq!(cart.cpu_read(0x8000), 3, "inner bank");
+
+    cart.cpu_write(0x5123, 0x7e); // register $00 (CHR)
+    cart.cpu_write(0x8000, 2);
+    assert_eq!(cart.cpu_read(0x8000), 3, "CHR write must not move PRG");
+
+    // Writes below $5000 are not a register select.
+    cart.cpu_write(0x5000, 0x01);
+    cart.cpu_write(0x4fff, 0x80);
+    cart.cpu_write(0x8000, 5);
+    assert_eq!(cart.cpu_read(0x8000), 5, "$4FFF must not have selected $80");
+
+    // Bit 7 chooses the supervisor registers: $81 here, whose value
+    // reaches PRG A22-A15 at once.
+    cart.cpu_write(0x5000, 0xff);
+    cart.cpu_write(0x8000, 0x00);
+    action53(&mut cart, 0x80, 0x00);
+    assert_eq!(cart.cpu_read(0x8000), 0, "outer bank 0, 32 KiB game");
+    assert_eq!(cart.cpu_read(0xc000), 1);
+}
+
+#[test]
+fn action53_has_no_bus_conflicts() {
+    // Bank 0 is mapped at $8000 at power-on and its ROM byte is 0;
+    // a bus-conflict board would AND the written 5 with it.
+    let mut cart = make_cart(28, 16, 0, false);
+    assert_eq!(cart.cpu_read(0x8000), 0);
+    cart.cpu_write(0x5000, 0x01);
+    cart.cpu_write(0x8000, 5);
+    assert_eq!(cart.cpu_read(0x8000), 5);
+}
+
+#[test]
+fn action53_d4_picks_the_one_screen_page_only_in_one_screen_modes() {
+    let mut cart = make_cart(28, 16, 0, false);
+
+    // Mirroring mode 0: D4 of a write to $00 or $01 sets mode bit 0.
+    action53(&mut cart, 0x80, 0x30);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+    action53(&mut cart, 0x01, 0x10);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
+    action53(&mut cart, 0x00, 0x00);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+
+    // Bit 0 of $80 is the third place the page can be written.
+    action53(&mut cart, 0x80, 0x31);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
+
+    // Vertical and horizontal ignore D4.
+    for (mode, expected) in [
+        (0x32u8, super::Mirroring::Vertical),
+        (0x33, super::Mirroring::Horizontal),
+    ] {
+        action53(&mut cart, 0x80, mode);
+        action53(&mut cart, 0x01, 0x10);
+        action53(&mut cart, 0x00, 0x10);
+        assert_eq!(cart.mirroring, expected, "mode {mode:#04x}");
+        action53(&mut cart, 0x01, 0x00);
+        action53(&mut cart, 0x00, 0x00);
+        assert_eq!(cart.mirroring, expected, "mode {mode:#04x}");
+    }
+}
+
+#[test]
+fn action53_has_four_distinct_chr_ram_banks_even_if_the_header_says_8k() {
+    // NES 2.0 header (flags 7 = $18) whose CHR RAM size byte says 8 KiB.
+    let mut image = super::test_support::raw_ines(2, 0, 0xc0, 0x18);
+    image[11] = 7; // 64 << 7 = 8192 bytes
+    let mut cart = super::test_support::load_image(&image).unwrap();
+
+    for bank in 0..4u8 {
+        action53(&mut cart, 0x00, bank);
+        cart.chr_write(0x0000, 0xa0 + bank);
+        cart.chr_write(0x1fff, 0xb0 + bank);
+    }
+    for bank in 0..4u8 {
+        action53(&mut cart, 0x00, bank);
+        assert_eq!(cart.chr_read(0x0000), 0xa0 + bank, "bank {bank}");
+        assert_eq!(cart.chr_read(0x1fff), 0xb0 + bank, "bank {bank}");
+    }
+    // Only D1-D0 select the CHR bank.
+    action53(&mut cart, 0x00, 0x05);
+    assert_eq!(cart.chr_read(0x0000), 0xa1);
+}
+
 // ---- mapper-agnostic robustness --------------------------------------
 
 /// Small deterministic generator so the sweep below is repeatable.

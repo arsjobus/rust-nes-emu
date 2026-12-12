@@ -11,9 +11,18 @@
 //! | `$81`| outer PRG bank (32 KiB units)                                |
 //!
 //! Mirroring: 0/1 one-screen lower/upper, 2 vertical, 3 horizontal.
-//! PRG mode: 0/1 = 32 KiB, 2 = first bank of the game fixed at `$8000`,
-//! 3 = last bank of the game fixed at `$C000`. Game size: 32/64/128/256 KiB.
-//! At power-on the last 16 KiB of the ROM is mapped at `$C000`.
+//! PRG mode: 0/1 = 32 KiB, 2 = bank fixed at `$8000` (UNROM #180 style),
+//! 3 = bank fixed at `$C000` (UNROM #2 style). Game size: 32/64/128/256 KiB.
+//! The fixed bank takes every bit of the outer bank register, so a
+//! multicart builder points it at the game's own first or last bank.
+//! At power-on the last 16 KiB of the ROM is mapped at `$C000`, and
+//! reset leaves the mapper state alone. The board has no bus conflicts.
+//!
+//! The register select lives at `$5000-$5FFF`; the bus must therefore
+//! deliver writes there to the cartridge (the `$5000-$5015` MMC5 audio
+//! registers are only claimed when the board is an MMC5).
+//!
+//! Reference: <https://www.nesdev.org/wiki/Action_53_mapper>
 
 use super::banking::{chr_index, prg_read};
 use super::{Mapper, Mirroring};
@@ -38,26 +47,33 @@ impl Action53Mapper {
         }
     }
 
-    /// 16 KiB PRG bank numbers for `$8000` and `$C000`.
-    fn prg_banks(&self) -> (usize, usize) {
-        let mask = (2usize << ((self.mode >> 4) & 3)) - 1; // 1, 3, 7 or 15
-        let outer = ((self.outer_prg as usize) << 1) & !mask;
-        let inner = self.inner_prg as usize;
-        match (self.mode >> 2) & 3 {
-            2 => (outer, outer | (inner & mask)),
-            3 => (outer | (inner & mask), outer | mask),
-            _ => {
-                let bank = outer | ((inner << 1) & mask);
-                (bank, bank | 1)
-            }
+    /// 16 KiB PRG bank number the board puts on PRG ROM A20-A14 (and
+    /// above, for oversize images) for a CPU access with the given A14
+    /// (0 for `$8000-$BFFF`, 1 for `$C000-$FFFF`).
+    ///
+    /// This is the formula from the NESdev wiki's "Action 53 mapper /
+    /// Reference implementations" page. In the UNROM modes, the half
+    /// that is fixed behaves like 32 KiB mode with the *whole* outer
+    /// bank passed through, not masked to the game's size.
+    fn prg_bank(&self, a14: usize) -> usize {
+        let outer = (self.outer_prg as usize) << 1;
+        let mut mode = (self.mode >> 2) as usize & 0x0f; // PP in bits 0-1, size in bits 2-3
+        if (mode ^ a14) & 3 == 2 {
+            mode = 0; // inside the fixed bank: NROM-style, size 32 KiB
         }
+        let current = if mode & 2 == 0 {
+            ((self.inner_prg as usize) << 1) | a14 // 32 KiB mode
+        } else {
+            self.inner_prg as usize
+        };
+        let mask = (2usize << ((mode >> 2) & 3)) - 1; // 1, 3, 7 or 15
+        (current & mask) | (outer & !mask)
     }
 }
 
 impl Mapper for Action53Mapper {
     fn cpu_read(&self, prg: &[u8], addr: u16) -> u8 {
-        let (low, high) = self.prg_banks();
-        let bank = if addr < 0xc000 { low } else { high };
+        let bank = self.prg_bank((addr as usize >> 14) & 1);
         prg_read(prg, 0x4000, bank, addr)
     }
 

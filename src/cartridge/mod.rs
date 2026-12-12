@@ -96,7 +96,9 @@ impl Cartridge {
             // headers state its size; otherwise the board decides.
             let ram_size = match header.chr_ram_size {
                 0 => mapper::default_chr_ram_size(header.mapper),
-                stated => stated,
+                // A header may understate what the board has (Action 53
+                // always carries 32 KiB), which would alias CHR banks.
+                stated => stated.max(mapper::default_chr_ram_size(header.mapper)),
             };
             (vec![0u8; ram_size], true)
         } else {
@@ -219,6 +221,13 @@ impl Cartridge {
                 .map(|i| self.prg_ram[i % self.prg_ram.len()])
                 .unwrap_or_else(|| self.mapper.cpu_read(&self.prg, addr)),
         }
+    }
+
+    /// MMC5 is the only supported board with expansion audio, whose
+    /// registers sit at `$5000-$5015`. Every other board must see CPU
+    /// accesses there (Action 53 decodes its register select at `$5000`).
+    pub(crate) fn has_mmc5_audio(&self) -> bool {
+        matches!(self.mapper_kind, MapperKind::Mmc5)
     }
 
     pub(crate) fn cpu_read_mut(&mut self, addr: u16) -> u8 {

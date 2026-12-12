@@ -1,5 +1,5 @@
 use super::*;
-use crate::cartridge::test_support::make_nrom_program;
+use crate::cartridge::test_support::{make_cart, make_nrom_program};
 
 /// Hand-assembled program, loaded at $8000:
 ///
@@ -84,5 +84,93 @@ fn vblank_poll_loop_progresses_when_nmi_handler_reads_ppustatus() {
         nes.bus.ram[1] >= 10,
         "main loop stalled: saw vblank only {} times in 90 frames",
         nes.bus.ram[1]
+    );
+}
+
+/// Regression for the Action 53 "crash after Start": the register
+/// select of mapper 28 is `$5000`, which the bus used to claim for the
+/// MMC5 audio registers on every board, so the select never reached
+/// the mapper and the game launch wrote its bank registers blind.
+#[test]
+fn action53_register_select_reaches_the_mapper_through_the_bus() {
+    let mut nes = Nes::new(make_cart(28, 16, 0, false));
+    nes.bus.write(0x5000, 0x01);
+    nes.bus.write(0x8000, 0x03);
+    assert_eq!(nes.bus.read(0x8000), 3);
+    nes.bus.write(0x5010, 0x01); // inside the old MMC5 audio window
+    nes.bus.write(0x8000, 0x05);
+    assert_eq!(nes.bus.read(0x8000), 5);
+}
+
+#[test]
+fn mmc5_audio_registers_are_only_visible_on_an_mmc5_board() {
+    // $5010 reads back with bit 0 set on the MMC5 PCM register...
+    let mut mmc5 = Nes::new(make_cart(5, 8, 8, false));
+    assert_eq!(mmc5.bus.read(0x5010) & 1, 1);
+
+    // ...but other boards must not answer from the MMC5 APU.
+    for mapper in [0u8, 28, 34] {
+        let mut nes = Nes::new(make_cart(mapper, 4, 0, false));
+        assert_eq!(nes.bus.read(0x5010), 0, "mapper {mapper}");
+        assert_eq!(nes.bus.read(0x5015), 0, "mapper {mapper}");
+    }
+}
+
+/// A 512 KiB mapper 28 image that behaves like the Action 53 menu
+/// handing over to a game: the launcher in the last bank (fixed at
+/// `$C000` at power-on) copies a stub to RAM, the stub selects
+/// registers `$81` and `$80` through `$5000` and jumps through the
+/// reset vector of the freshly mapped 32 KiB game bank.
+fn action53_launch_image() -> Vec<u8> {
+    let mut data = crate::cartridge::test_support::raw_ines(32, 0, 0xc0, 0x10);
+    let bank = |n: usize| 16 + n * 0x4000;
+
+    // Launcher at $C000 in bank 31: copy 32 bytes from $C020 to $0200.
+    let launcher = [
+        0xa2, 0x00, // LDX #$00
+        0xbd, 0x20, 0xc0, // loop: LDA $C020,X
+        0x9d, 0x00, 0x02, // STA $0200,X
+        0xe8, // INX
+        0xe0, 0x20, // CPX #$20
+        0xd0, 0xf5, // BNE loop
+        0x4c, 0x00, 0x02, // JMP $0200
+    ];
+    data[bank(31)..bank(31) + launcher.len()].copy_from_slice(&launcher);
+
+    // Stub that runs from RAM: outer bank 2 (banks 4/5), 32 KiB mode.
+    let stub = [
+        0xa9, 0x81, 0x8d, 0x00, 0x50, // LDA #$81 : STA $5000
+        0xa9, 0x02, 0x8d, 0x00, 0x80, // LDA #$02 : STA $8000
+        0xa9, 0x80, 0x8d, 0x00, 0x50, // LDA #$80 : STA $5000
+        0xa9, 0x02, 0x8d, 0x00, 0x80, // LDA #$02 : STA $8000 (vertical, 32 KiB)
+        0x6c, 0xfc, 0xff, // JMP ($FFFC)
+    ];
+    data[bank(31) + 0x20..bank(31) + 0x20 + stub.len()].copy_from_slice(&stub);
+    for (vector, target) in [(0x3ffau16, 0xc000u16), (0x3ffc, 0xc000), (0x3ffe, 0xc000)] {
+        let at = bank(31) + vector as usize;
+        data[at..at + 2].copy_from_slice(&target.to_le_bytes());
+    }
+
+    // The "game": bank 4 at $8000, vectors at the end of bank 5.
+    let game = [0xa9, 0x42, 0x85, 0x00, 0x4c, 0x04, 0x80]; // LDA #$42 : STA $00 : JMP *
+    data[bank(4)..bank(4) + game.len()].copy_from_slice(&game);
+    for (vector, target) in [(0x3ffau16, 0x8004u16), (0x3ffc, 0x8000), (0x3ffe, 0x8004)] {
+        let at = bank(5) + vector as usize;
+        data[at..at + 2].copy_from_slice(&target.to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn action53_launcher_hands_over_to_the_game_through_the_reset_vector() {
+    let cart = crate::cartridge::test_support::load_image(&action53_launch_image()).unwrap();
+    let mut nes = Nes::new(cart);
+    for _ in 0..3 {
+        nes.run_frame();
+    }
+    assert_eq!(nes.bus.ram[0], 0x42, "the game never started");
+    assert_eq!(
+        nes.cpu.pc, 0x8004,
+        "the game should be spinning in its loop"
     );
 }

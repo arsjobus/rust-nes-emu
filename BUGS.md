@@ -180,3 +180,34 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 ### BUG-029: Out-of-range pattern-table addresses could index past CHR
 
 - **Fix:** `Cartridge` masks every CHR address to 13 bits before it reaches a mapper, so no mapper can be indexed past its CHR data by a stray address. A sweep test now runs every supported mapper with 1-16 PRG units, no/odd CHR sizes and random register writes.
+
+### BUG-030: Action 53 register select never reached the mapper (`action_53_volume_1.nes` stops after Start)
+
+- **Symptom:** the Action 53 menu runs, but pressing Start to launch a game crashed or ran garbage.
+- **Cause:** `Bus` sent every read and write of `$5000-$5015` to the MMC5 audio registers, whatever the cartridge
+  was. Action 53 selects its registers by writing the register number to `$5000-$5FFF`, so the select never
+  changed (it stayed on register `$00`, CHR) and the `$80` mode, `$81` outer bank and `$01` inner bank writes a
+  game launch needs were applied to the CHR register instead. The menu itself needs none of them, which is why it
+  appeared to work. The existing mapper tests wrote to `Cartridge` directly and so never crossed the bus.
+- **Fix:** the `$5000-$5015` arms in `src/bus.rs` apply only when `Cartridge::has_mmc5_audio()` is true (MMC5);
+  other boards see those accesses. Reads there on other boards now come from the cartridge (`0`) instead of the
+  MMC5 APU. Tests: `action53_register_select_reaches_the_mapper_through_the_bus`,
+  `action53_launcher_hands_over_to_the_game_through_the_reset_vector`,
+  `mmc5_audio_registers_are_only_visible_on_an_mmc5_board`.
+- **Not verified against `action_53_volume_1.nes` itself** (no copy in the repository); see
+  `roadmap-mappers.md`, phase 1D.
+
+### BUG-031: Action 53 fixed PRG bank ignored the low bits of the outer bank register
+
+- **Cause:** in PRG modes 2 and 3 the fixed half was computed from the outer bank *masked to the game size*. The
+  NESdev reference formula passes every bit of `$81` through for the fixed half, which is how a build tool points
+  it at an arbitrary 16 KiB bank (for example 1, 3 or 5 in `$C000` mode with 128 KiB games).
+- **Fix:** `Action53Mapper::prg_bank` now follows the reference formula exactly. Tests:
+  `action53_prg_banking_matches_the_reference_formula_in_every_mode` (all 64 modes) and
+  `action53_fixed_bank_takes_every_outer_bank_bit`.
+
+### BUG-032: NES 2.0 CHR RAM size below 32 KiB aliased the Action 53 CHR banks
+
+- **Cause:** a header stating 8 KiB of CHR RAM was taken at face value, but the board always has four 8 KiB banks.
+- **Fix:** `Cartridge::from_bytes` uses at least the board's default CHR RAM size (`default_chr_ram_size`). Test:
+  `action53_has_four_distinct_chr_ram_banks_even_if_the_header_says_8k`.

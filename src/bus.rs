@@ -171,7 +171,7 @@ impl Bus {
 
             0x4018..=0x401f => self.open_bus,
 
-            0x5000..=0x5015 => self.apu.cpu_read(addr),
+            0x5000..=0x5015 if self.ppu.cart.has_mmc5_audio() => self.apu.cpu_read(addr),
 
             0x4020..=0xffff => {
                 let value = self.ppu.cart.cpu_read_mut(addr);
@@ -229,7 +229,7 @@ impl Bus {
                 self.apu.cpu_write(addr, value);
             }
 
-            0x5000..=0x5015 => self.apu.cpu_write(addr, value),
+            0x5000..=0x5015 if self.ppu.cart.has_mmc5_audio() => self.apu.cpu_write(addr, value),
 
             0x4016 => {
                 self.controller.write(value);
