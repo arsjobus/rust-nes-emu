@@ -12,6 +12,12 @@
 //! 2. the CHR layout: NINA-001 is the only one with more than 8 KiB of
 //!    CHR ROM, so CHR RAM or a single 8 KiB CHR ROM bank means BNROM.
 //!
+//! iNES 1.0 images (submapper 0) that are detected as NINA-001 also honour
+//! the BNROM register at `$8000-$FFFF`. The wiki notes that many emulators
+//! decode both register sets at once and that this is safe for the two
+//! commercial games; it keeps homebrew that pairs BNROM banking with a
+//! banked CHR ROM working. An explicit submapper 1 stays strictly NINA-001.
+//!
 //! The CHR ROM size matters because homebrew BNROM games are often built
 //! with an 8 KiB CHR ROM instead of CHR RAM; treating those as NINA-001
 //! would leave the game writing bank numbers to a register nothing reads.
@@ -22,7 +28,10 @@ use super::{BoardInfo, Mapper, MapperKind};
 /// Chooses and builds the board for a mapper-34 image.
 pub(super) fn create(info: &BoardInfo) -> (MapperKind, Box<dyn Mapper>) {
     if is_nina001(info) {
-        (MapperKind::Nina001, Box::new(Nina001Mapper::new()))
+        (
+            MapperKind::Nina001,
+            Box::new(Nina001Mapper::new(info.submapper == 0)),
+        )
     } else {
         (
             MapperKind::Bnrom,
@@ -75,13 +84,16 @@ impl Mapper for BnromMapper {
 /// Mapper 34 (NINA-001). Registers sit in the PRG RAM window: `$7FFD`
 /// 32 KiB PRG, `$7FFE` / `$7FFF` two 4 KiB CHR banks.
 pub struct Nina001Mapper {
+    /// Also decode the BNROM register at `$8000-$FFFF` (iNES 1.0 only).
+    hybrid_bnrom: bool,
     prg_bank: u8,
     chr_bank: [u8; 2],
 }
 
 impl Nina001Mapper {
-    pub fn new() -> Self {
+    pub fn new(hybrid_bnrom: bool) -> Self {
         Self {
+            hybrid_bnrom,
             prg_bank: 0,
             chr_bank: [0, 1],
         }
@@ -95,7 +107,11 @@ impl Mapper for Nina001Mapper {
     fn cpu_read(&self, prg: &[u8], addr: u16) -> u8 {
         prg_read(prg, 0x8000, self.prg_bank as usize, addr)
     }
-    fn cpu_write(&mut self, _prg: &[u8], _addr: u16, _value: u8) {}
+    fn cpu_write(&mut self, _prg: &[u8], addr: u16, value: u8) {
+        if self.hybrid_bnrom && addr >= 0x8000 {
+            self.prg_bank = value;
+        }
+    }
     fn cpu_write_prg_ram_area(&mut self, addr: u16, value: u8) {
         match addr {
             0x7ffd => self.prg_bank = value,

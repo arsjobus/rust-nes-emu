@@ -1167,13 +1167,85 @@ fn banked_chr_rom_over_8k_selects_nina_001() {
     use super::MapperKind;
     let mut cart = load_image(&mapper_34_image(4, 0)).unwrap();
     assert!(matches!(cart.mapper_kind, MapperKind::Nina001));
-    // Registers live in the $6000 window; writes to $8000 do nothing.
-    cart.cpu_write(0x8000, 2);
-    assert_eq!(cart.cpu_read(0x8000), 1);
+    // Registers live in the $6000 window.
     cart.cpu_write(0x7ffd, 2);
     assert_eq!(cart.cpu_read(0x8000), 3);
     cart.cpu_write(0x7ffe, 3); // 4 KiB bank 3 = second half of unit 1
     cart.cpu_write(0x7fff, 4); // 4 KiB bank 4 = first half of unit 2
     assert_eq!(cart.chr_read(0x0000), 1);
     assert_eq!(cart.chr_read(0x1000), 2);
+}
+
+#[test]
+fn nina_001_without_a_submapper_also_honours_the_bnrom_register() {
+    // iNES 1.0: both register sets decode (the wiki calls this safe).
+    let mut cart = load_image(&mapper_34_image(4, 0)).unwrap();
+    cart.cpu_write(0x8000, 2);
+    assert_eq!(cart.cpu_read(0x8000), 3);
+    cart.cpu_write(0xffff, 1);
+    assert_eq!(cart.cpu_read(0x8000), 2);
+}
+
+#[test]
+fn nina_001_submapper_1_ignores_writes_to_8000() {
+    let mut cart = load_image(&mapper_34_image(4, 1)).unwrap();
+    cart.cpu_write(0x8000, 2);
+    assert_eq!(cart.cpu_read(0x8000), 1);
+    cart.cpu_write(0x7ffd, 2);
+    assert_eq!(cart.cpu_read(0x8000), 3);
+}
+
+#[test]
+fn nina_001_registers_overlay_prg_ram_and_read_back() {
+    let mut cart = load_image(&mapper_34_image(4, 1)).unwrap();
+    for (addr, value) in [(0x7ffd, 1u8), (0x7ffe, 2), (0x7fff, 3), (0x7ffc, 9)] {
+        cart.cpu_write(addr, value);
+        assert_eq!(cart.cpu_read(addr), value, "${addr:04x}");
+    }
+    // $7FFC is plain RAM and must not have touched a register.
+    assert_eq!(cart.cpu_read(0x8000), 2);
+}
+
+#[test]
+fn nina_001_power_up_banks_are_prg_0_and_chr_0_1() {
+    let cart = load_image(&mapper_34_image(4, 1)).unwrap();
+    assert_eq!(cart.cpu_read(0x8000), 1);
+    assert_eq!(cart.chr_read(0x0000), 0);
+    assert_eq!(cart.chr_read(0x1000), 0); // 4 KiB bank 1 is still unit 0
+    assert_eq!(cart.chr_read(0x1fff), 0);
+}
+
+#[test]
+fn mapper_34_mirroring_is_fixed_by_the_header() {
+    for submapper in [0u8, 1, 2] {
+        for chr_units in [0u8, 4] {
+            for vertical in [false, true] {
+                let mut data = mapper_34_image(chr_units, submapper);
+                data[6] |= vertical as u8;
+                let mut cart = load_image(&data).unwrap();
+                let before = cart.mirroring;
+                for addr in [0x6000u16, 0x7ffd, 0x7ffe, 0x7fff, 0x8000, 0xc000, 0xffff] {
+                    for value in [0u8, 1, 0x10, 0xff] {
+                        cart.cpu_write(addr, value);
+                        assert_eq!(cart.mirroring, before, "sub {submapper} ${addr:04x}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bnrom_ignores_the_nina_registers_and_uses_all_eight_bits() {
+    let mut cart = load_image(&bnrom_image(2)).unwrap();
+    for addr in [0x7ffdu16, 0x7ffe, 0x7fff] {
+        cart.cpu_write(addr, 3);
+        assert_eq!(cart.cpu_read(0x8100), 0x10, "${addr:04x} must not bank PRG");
+    }
+    // 128 KiB image: bank number wraps by the image size (oversize BNROM).
+    let mut cart = load_image(&bnrom_image(0)).unwrap();
+    cart.cpu_write(0x8000, 0x05);
+    assert_eq!(cart.cpu_read(0x8100), 0x11);
+    cart.cpu_write(0x8000, 0xfe);
+    assert_eq!(cart.cpu_read(0x8100), 0x12);
 }

@@ -28,6 +28,24 @@ pub struct Bus {
     /// instruction. Only recorded when the instruction touched the PPU,
     /// since a register write may change the answer afterwards.
     nmi_poll: Option<bool>,
+    /// Print every write that reaches the cartridge (`RUNES_MAPPER_TRACE`).
+    mapper_trace: bool,
+}
+
+/// One line of the mapper-write trace: `frame`, PPU `scanline`, the
+/// CPU `addr` and the `value` written. A bug report that includes these
+/// lines shows the exact register sequence a game used.
+pub(crate) fn format_mapper_trace(
+    frame: u64,
+    scanline: i16,
+    addr: u16,
+    value: u8,
+    rmw: bool,
+) -> String {
+    format!(
+        "[mapper] frame={frame} line={scanline} ${addr:04X} <- ${value:02X}{}",
+        if rmw { " (rmw)" } else { "" }
+    )
 }
 
 impl Bus {
@@ -47,6 +65,16 @@ impl Bus {
             apu_advanced_cycles: 0,
             open_bus: 0,
             nmi_poll: None,
+            mapper_trace: std::env::var_os("RUNES_MAPPER_TRACE").is_some_and(|v| v != "0"),
+        }
+    }
+
+    fn trace_mapper_write(&self, addr: u16, value: u8, rmw: bool) {
+        if self.mapper_trace {
+            eprintln!(
+                "{}",
+                format_mapper_trace(self.ppu.frame_number, self.ppu.scanline, addr, value, rmw)
+            );
         }
     }
 
@@ -190,6 +218,9 @@ impl Bus {
     pub fn write_rmw(&mut self, addr: u16, value: u8) {
         let old = self.ppu.cart.cpu_read(addr);
         self.write(addr, old);
+        if addr >= 0x4020 {
+            self.trace_mapper_write(addr, value, true);
+        }
         self.ppu.cart.cpu_write_consecutive(addr, value);
     }
 
@@ -243,6 +274,7 @@ impl Bus {
             0x4018..=0x401f => {}
 
             0x4020..=0xffff => {
+                self.trace_mapper_write(addr, value, false);
                 self.ppu.cart.cpu_write(addr, value);
             }
         }

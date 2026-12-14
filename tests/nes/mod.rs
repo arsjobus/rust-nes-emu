@@ -174,3 +174,50 @@ fn action53_launcher_hands_over_to_the_game_through_the_reset_vector() {
         "the game should be spinning in its loop"
     );
 }
+
+/// Mapper 34 registers must be reachable through the real bus: NINA-001
+/// at `$7FFD-$7FFF` (inside the PRG RAM window), BNROM at `$8000+`.
+#[test]
+fn mapper_34_registers_reach_the_mapper_through_the_bus() {
+    // CHR ROM of four 8 KiB units: NINA-001.
+    let mut nes = Nes::new(make_cart(34, 8, 4, false));
+    assert_eq!(nes.bus.read(0x8000), 0);
+    nes.bus.write(0x7ffd, 2); // 32 KiB bank 2 = 16 KiB units 4 and 5
+    assert_eq!(nes.bus.read(0x8000), 4);
+    assert_eq!(nes.bus.read(0xc000), 5);
+    assert_eq!(nes.bus.read(0x7ffd), 2, "register reads back as PRG RAM");
+
+    // CHR RAM: BNROM.
+    let mut nes = Nes::new(make_cart(34, 8, 0, false));
+    nes.bus.write(0x8000, 1);
+    assert_eq!(nes.bus.read(0x8000), 2);
+    assert_eq!(nes.bus.read(0xc000), 3);
+    nes.bus.write(0x7ffd, 3);
+    assert_eq!(nes.bus.read(0x8000), 2, "BNROM has no register at $7FFD");
+}
+
+/// A harmless write to Action 53's debug address `$4444` must not disturb
+/// the mapper (hardware ignores it), and the register select must still work.
+#[test]
+fn action53_ignores_writes_to_4444() {
+    let mut nes = Nes::new(make_cart(28, 16, 0, false));
+    nes.bus.write(0x5000, 0x01);
+    nes.bus.write(0x8000, 0x03);
+    let before = nes.bus.read(0x8000);
+    for value in [0x00u8, 0x01, 0x80, 0xff] {
+        nes.bus.write(0x4444, value);
+    }
+    assert_eq!(nes.bus.read(0x8000), before);
+    nes.bus.write(0x8000, 0x04);
+    assert_eq!(nes.bus.read(0x8000), 4);
+}
+
+#[test]
+fn mapper_trace_lines_name_frame_line_address_and_value() {
+    use crate::bus::format_mapper_trace;
+    assert_eq!(
+        format_mapper_trace(12, 241, 0x7ffd, 0x03, false),
+        "[mapper] frame=12 line=241 $7FFD <- $03"
+    );
+    assert!(format_mapper_trace(0, 0, 0x8000, 0xff, true).ends_with("(rmw)"));
+}

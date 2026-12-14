@@ -54,6 +54,8 @@ pub struct Ppu {
     /// The frame in progress is an odd one. With background rendering
     /// enabled the pre-render line of an odd frame is one dot shorter.
     pub(crate) odd_frame: bool,
+    /// Frames completed since power-on (diagnostics only).
+    pub(crate) frame_number: u64,
 
     /// Absolute PPU dot counter (monotonic), used to time A12 edges.
     pub(crate) cycle: u64,
@@ -117,6 +119,7 @@ impl Ppu {
             nmi_raised_at: 0,
             vbl_suppressed: false,
             odd_frame: false,
+            frame_number: 0,
 
             cycle: 0,
             a12: false,
@@ -584,6 +587,7 @@ impl Ppu {
         if self.scanline > 261 {
             self.scanline = 0;
             self.odd_frame = !self.odd_frame;
+            self.frame_number += 1;
             self.cart.ppu_frame_start();
         }
 

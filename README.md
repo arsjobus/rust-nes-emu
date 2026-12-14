@@ -53,7 +53,8 @@ Games which have mappers as:
 - Mapper 28 (Action 53) - PRG modes and outer banks, 32 KiB CHR RAM, mirroring
 - Mapper 34 (BNROM / NINA-001) - NES 2.0 submappers select the board; without
   one, banked CHR ROM over 8 KiB means NINA-001 and CHR RAM or a single 8 KiB
-  CHR ROM means BNROM. BNROM bus conflicts are modelled for submapper 2
+  CHR ROM means BNROM. BNROM bus conflicts are modelled for submapper 2.
+  iNES 1.0 NINA-001 images also accept the BNROM register at `$8000+`
 - Mapper 69 (Sunsoft FME-7) - PRG/CHR banking, ROM/RAM at `$6000`, mirroring and
   the cycle-driven IRQ counter (Sunsoft 5B expansion audio is not emulated)
 - Mapper 71 (Camerica/Codemasters)
@@ -118,6 +119,13 @@ SDL2 is built from source and linked statically through the Rust SDL2 bindings. 
 ├── Cargo.toml
 └── README.md
 ```
+
+## Debugging a mapper problem
+
+Set `RUNES_MAPPER_TRACE=1` to print every CPU write that reaches the cartridge
+(`$4020-$FFFF`) to stderr, one line each, for example
+`[mapper] frame=12 line=241 $7FFD <- $03`. Attach that output to a bug report:
+it shows the exact register sequence a game used.
 
 ## Post Processing Effect Switches
 

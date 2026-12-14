@@ -211,3 +211,14 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 - **Cause:** a header stating 8 KiB of CHR RAM was taken at face value, but the board always has four 8 KiB banks.
 - **Fix:** `Cartridge::from_bytes` uses at least the board's default CHR RAM size (`default_chr_ram_size`). Test:
   `action53_has_four_distinct_chr_ram_banks_even_if_the_header_says_8k`.
+
+### BUG-033: iNES 1.0 mapper-34 images with banked CHR ROM ignored the BNROM register
+
+- **Cause:** an image without a NES 2.0 submapper and with more than 8 KiB of CHR ROM was run as strict NINA-001,
+  so a homebrew game that banks PRG through `$8000-$FFFF` (BNROM style) never switched banks. The NESdev
+  mapper 34 page notes that many emulators decode both register sets and that this is safe for the two commercial games.
+- **Fix:** `Nina001Mapper` takes a `hybrid_bnrom` flag, set for submapper 0 only; submapper 1 stays strict.
+  Tests: `nina_001_without_a_submapper_also_honours_the_bnrom_register`, `nina_001_submapper_1_ignores_writes_to_8000`,
+  plus register read-back, power-up banks, fixed mirroring and through-the-bus tests.
+- **Status:** not verified against `mosh_lift.nes` (not in the repository). Run it with `RUNES_MAPPER_TRACE=1` and
+  attach the output if it is still wrong.

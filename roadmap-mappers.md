@@ -17,9 +17,9 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 
 | Phase | Mapper(s) | Status |
 |------:|-----------|--------|
-| 0 | Cross-cutting: bus/cartridge routing, loader, tooling | in progress |
+| 0 | Cross-cutting: bus/cartridge routing, loader, tooling | in progress (mapper-write trace done) |
 | 1 | **Action 53 (28)** | code and tests done; waiting for ROM verification on a real `action_53_volume_1.nes` |
-| 2 | BNROM / NINA-001 (34) | not started |
+| 2 | BNROM / NINA-001 (34) | code and tests done; waiting for `mosh_lift.nes` with a trace |
 | 3 | Sunsoft FME-7 (69) | not started |
 | 4 | MMC1 (1) | not started |
 | 5 | MMC3 family (4, 118, 206) | not started |
@@ -70,9 +70,8 @@ bus in front of the cartridge went unnoticed.
       per board that decodes below `$8000` (NINA-03, Jaleco 87/140, NINA-001, FME-7, MMC5, Action 53).
 - [ ] Reads of unmapped `$4020-$5FFF` return the open-bus value instead of `0`
       (`Cartridge::cpu_read` says "0 is close enough"); check no mapper relies on the `0`.
-- [ ] Mapper-write trace for bug reports ("game still messed up"): optional env flag that prints
-      `frame, PC, address, value` for every write that reaches a mapper, so a report can be mapped to
-      the exact register sequence. Not implemented yet.
+- [x] Mapper-write trace for bug reports: `RUNES_MAPPER_TRACE=1` prints `frame, scanline, address, value`
+      for every write that reaches the cartridge (`Bus::trace_mapper_write`; PC is not available at the bus).
 - [ ] Define and test what `Nes::reset` does to mapper state per board (Action 53 and most discrete
       boards keep it; check MMC1 shift register, MMC3 IRQ, FME-7 IRQ).
 - [ ] ROM loader: non-power-of-two PRG/CHR sizes, NES 2.0 size fields, PRG-RAM/CHR-RAM/battery sizes
@@ -104,7 +103,7 @@ Reported symptom: `action_53_volume_1.nes` works until Start is pressed, then se
 - [x] No bus conflicts; no IRQ, audio or PRG RAM.
 - [x] Power-up: last 16 KiB at `$C000`; reset leaves the mapper state alone.
 - [x] CHR is always 32 KiB of RAM in four 8 KiB banks.
-- [ ] A write to `$4444` (a debugging address in the menu source; hardware ignores it) is harmless.
+- [x] A write to `$4444` (a debugging address in the menu source; hardware ignores it) is harmless (`action53_ignores_writes_to_4444`).
 
 ### 1B - Bugs found and fixed
 
@@ -134,7 +133,7 @@ Reported symptom: `action_53_volume_1.nes` works until Start is pressed, then se
 - [x] End to end: `action53_launcher_hands_over_to_the_game_through_the_reset_vector` (a launcher copies a stub
       to RAM, selects `$81`/`$80` through `$5000`, jumps through `$FFFC` of the new bank)
 - [x] `mmc5_audio_registers_are_only_visible_on_an_mmc5_board` (the fix must not disturb MMC5)
-- [ ] Add mapper 28 with odd PRG sizes and a CHR-ROM header to the hostile-input sweep, if not already covered.
+- [x] Mapper 28 with odd PRG sizes and CHR-ROM headers is in the hostile-input sweep (it loops over `SUPPORTED_MAPPERS`).
 - [ ] A test that `Nes::reset` leaves the Action 53 registers unchanged (needs the Phase 0 reset item).
 
 ### 1D - ROM verification (needs files that are not in the repo)
@@ -159,20 +158,25 @@ Reported symptom: `action_53_volume_1.nes` works until Start is pressed, then se
 
 ## Phase 2 - BNROM / NINA-001 (iNES 34)
 
-Spec: <https://www.nesdev.org/wiki/BNROM> and the NINA-001 page. Code: `bnrom_nina001.rs`.
-Open report: `mosh_lift.nes` is still glitched after BUG-027; the fix has never been checked against that ROM.
+Spec: <https://www.nesdev.org/wiki/INES_Mapper_034>, <https://www.nesdev.org/wiki/BNROM>. Code: `bnrom_nina001.rs`.
+Open report: `mosh_lift.nes` (NESDev Compo 2023) is still glitched after BUG-027; never checked against the ROM.
+Status: **code and tests done; ROM verification pending.**
 
-- [ ] Re-read both pages; write down the submapper rules (1 = NINA-001, 2 = BNROM) and the iNES 1.0 fallback.
-- [ ] Obtain `mosh_lift.nes`, run it with the Phase 0 mapper-write trace, and compare its register writes with
-      the board it is meant for (addresses, values, bus-conflict reliance).
-- [ ] Board detection for iNES 1.0 (CHR ROM above 8 KiB means NINA-001): list more known images and check each.
-- [ ] BNROM: 8-bit register (oversize BNROM, which the Action 53 menu also uses); bus conflicts are modelled
-      only for submapper 2, so decide the iNES 1.0 default and test a game that writes a conflicting value.
-- [ ] NINA-001: `$7FFD` PRG, `$7FFE/$7FFF` 4 KiB CHR banks; the same writes must still reach PRG RAM; check the
-      power-up bank values.
-- [ ] Mirroring is header-fixed on both boards; add a test that no write changes it.
-- [ ] Through-the-bus test for the `$7FFD-$7FFF` registers.
-- [ ] Game checks: `mosh_lift.nes` plus one BNROM and one NINA-001 title.
+- [x] Submapper rules: 1 = NINA-001/002, 2 = BNROM; iNES 1.0 fallback is BNROM for 0-8 KiB CHR, NINA-001 above 8 KiB.
+- [x] Policy (bus conflicts): explicit submapper 2 models AND-type conflicts; submapper 0 does not. A game that is
+      correct on real hardware writes a value equal to the ROM byte, so conflict-free emulation can only help.
+- [x] Policy (both register sets): iNES 1.0 NINA-001 images also decode `$8000+` as the BNROM register (BUG-033);
+      submapper 1 is strict.
+- [x] BNROM: 8-bit register with wrap by image size; no NINA registers at `$7FFD-$7FFF`.
+- [x] NINA-001: `$7FFD` PRG, `$7FFE/$7FFF` 4 KiB CHR banks, registers overlay PRG RAM and read back; power-up PRG 0, CHR 0/1.
+- [x] Mirroring is header-fixed on both boards (`mapper_34_mirroring_is_fixed_by_the_header`).
+- [x] Through-the-bus test (`mapper_34_registers_reach_the_mapper_through_the_bus`).
+- [ ] Run `mosh_lift.nes` with `RUNES_MAPPER_TRACE=1`; check header (mapper, CHR size, submapper, mirroring bits),
+      the register addresses it writes, and whether the glitch is in mapper state or elsewhere (PPU scroll splits).
+- [ ] Game checks: `mosh_lift.nes` plus one BNROM (Deadly Towers) and one NINA-001 (Impossible Mission II) title.
+- [ ] Power-up bank for BNROM is bank 0 (matches FCEUX and Mesen); confirm no compo ROM relies on another value.
+
+**Done when:** the ROM checks are ticked, or each failure has become a BUG item and been fixed.
 
 ## Phase 3 - Sunsoft FME-7 (iNES 69)
 
