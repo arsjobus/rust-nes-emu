@@ -197,29 +197,42 @@ impl Cartridge {
     /// which part of that range is PRG RAM, mapper-controlled ROM,
     /// or nothing at all. The individual mappers only ever see
     /// addresses in $8000-$FFFF.
+    ///
+    /// Locations the board does not drive read as `0` here; the bus uses
+    /// [`cpu_read_driven`](Self::cpu_read_driven) instead and returns the
+    /// open-bus value for them.
     pub fn cpu_read(&self, addr: u16) -> u8 {
-        match addr {
-            // $4020-$5FFF: unmapped on all supported boards.
-            // (Real hardware returns open bus; 0 is close enough.)
-            0x0000..=0x5fff => self.mapper.cpu_peek_ext(addr).unwrap_or(0),
+        self.cpu_read_driven(addr).unwrap_or(0)
+    }
 
-            // $6000-$7FFF: PRG RAM.
+    /// Like [`cpu_read`](Self::cpu_read), but `None` when nothing on the
+    /// board drives the data bus for `addr` (unmapped `$4020-$5FFF`, PRG
+    /// RAM that is disabled or absent behind a mapper register), so the
+    /// caller can supply the open-bus value.
+    pub fn cpu_read_driven(&self, addr: u16) -> Option<u8> {
+        match addr {
+            // $4020-$5FFF: only boards with readable expansion registers
+            // (MMC5) drive the bus here.
+            0x0000..=0x5fff => self.mapper.cpu_peek_ext(addr),
+
+            // $6000-$7FFF: PRG RAM, or ROM on boards with a ROM window.
             0x6000..=0x7fff => {
                 if let Some(value) = self.mapper.cpu_read_ram_window(&self.prg, addr) {
-                    value
+                    Some(value)
                 } else if self.mapper.prg_ram_enabled() {
-                    self.prg_ram[self.mapper.cpu_ram_index(addr) % self.prg_ram.len()]
+                    Some(self.prg_ram[self.mapper.cpu_ram_index(addr) % self.prg_ram.len()])
                 } else {
-                    0
+                    None
                 }
             }
 
             // $8000-$FFFF: PRG ROM, banked by the mapper.
-            0x8000..=0xffff => self
-                .mapper
-                .read_slot_ram_index(addr)
-                .map(|i| self.prg_ram[i % self.prg_ram.len()])
-                .unwrap_or_else(|| self.mapper.cpu_read(&self.prg, addr)),
+            0x8000..=0xffff => Some(
+                self.mapper
+                    .read_slot_ram_index(addr)
+                    .map(|i| self.prg_ram[i % self.prg_ram.len()])
+                    .unwrap_or_else(|| self.mapper.cpu_read(&self.prg, addr)),
+            ),
         }
     }
 
@@ -230,12 +243,20 @@ impl Cartridge {
         matches!(self.mapper_kind, MapperKind::Mmc5)
     }
 
-    pub(crate) fn cpu_read_mut(&mut self, addr: u16) -> u8 {
+    /// Bus-side read: expansion registers with read side effects are
+    /// handled first. `None` means the board leaves the bus floating.
+    pub(crate) fn cpu_read_mut(&mut self, addr: u16) -> Option<u8> {
         if addr <= 0x5fff {
-            self.mapper.cpu_read_ext(addr).unwrap_or(0)
+            self.mapper.cpu_read_ext(addr)
         } else {
-            self.cpu_read(addr)
+            self.cpu_read_driven(addr)
         }
+    }
+
+    /// The mapper counts CPU cycles (FME-7 IRQ), so the bus must bring it
+    /// up to the cycle of a register write before applying the write.
+    pub(crate) fn needs_cycle_sync(&self) -> bool {
+        self.mapper.needs_cycle_sync()
     }
 
     pub fn cpu_write(&mut self, addr: u16, value: u8) {

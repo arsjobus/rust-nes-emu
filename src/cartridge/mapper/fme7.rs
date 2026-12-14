@@ -144,4 +144,8 @@ impl Mapper for Fme7Mapper {
     fn irq_pending(&self) -> bool {
         self.irq_pending
     }
+
+    fn needs_cycle_sync(&self) -> bool {
+        true
+    }
 }

@@ -18,6 +18,12 @@
 //! At power-on the last 16 KiB of the ROM is mapped at `$C000`, and
 //! reset leaves the mapper state alone. The board has no bus conflicts.
 //!
+//! A real cartridge's ROM is always a power of two in size, so bank
+//! numbers wrap on the next power of two and anything past the end of an
+//! odd-sized image reads `$FF` (an unprogrammed chip). Until the first
+//! write to `$80` or `$81`, `$C000-$FFFF` is the image's real last bank, so
+//! a trimmed dump still finds its reset vector at power-on.
+//!
 //! The register select lives at `$5000-$5FFF`; the bus must therefore
 //! deliver writes there to the cartridge (the `$5000-$5015` MMC5 audio
 //! registers are only claimed when the board is an MMC5).
@@ -33,6 +39,8 @@ pub struct Action53Mapper {
     inner_prg: u8,
     mode: u8,
     outer_prg: u8,
+    /// False until a game writes the mode or outer bank register.
+    configured: bool,
 }
 
 impl Action53Mapper {
@@ -44,6 +52,7 @@ impl Action53Mapper {
             // 256 KiB game size, "$C000 fixed" mode, outer bank = last.
             mode: 0x3c,
             outer_prg: 0xff,
+            configured: false,
         }
     }
 
@@ -73,7 +82,17 @@ impl Action53Mapper {
 
 impl Mapper for Action53Mapper {
     fn cpu_read(&self, prg: &[u8], addr: u16) -> u8 {
-        let bank = self.prg_bank((addr as usize >> 14) & 1);
+        let banks = (prg.len() / 0x4000).max(1);
+        let a14 = (addr as usize >> 14) & 1;
+        let bank = if !self.configured && a14 == 1 {
+            banks - 1
+        } else {
+            let bank = self.prg_bank(a14) & (banks.next_power_of_two() - 1);
+            if bank >= banks {
+                return 0xff;
+            }
+            bank
+        };
         prg_read(prg, 0x4000, bank, addr)
     }
 
@@ -84,8 +103,14 @@ impl Mapper for Action53Mapper {
                 match self.selected {
                     0x00 => self.chr_bank = value & 3,
                     0x01 => self.inner_prg = value & 0x0f,
-                    0x80 => self.mode = value & 0x3f,
-                    0x81 => self.outer_prg = value,
+                    0x80 => {
+                        self.mode = value & 0x3f;
+                        self.configured = true;
+                    }
+                    0x81 => {
+                        self.outer_prg = value;
+                        self.configured = true;
+                    }
                     _ => {}
                 }
                 // In one-screen mode, bit 4 of CHR/inner PRG writes

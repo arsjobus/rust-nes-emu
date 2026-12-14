@@ -304,6 +304,13 @@ pub trait Mapper {
         false
     }
 
+    /// True for boards whose cycle counter is observable through their
+    /// registers (FME-7): the bus then runs the counter up to the cycle
+    /// of each register write instead of the start of the instruction.
+    fn needs_cycle_sync(&self) -> bool {
+        false
+    }
+
     // ---- optional: PPU-side expansion (MMC5) -------------------------
 
     fn ppu_nametable_read(&self, _addr: u16, _attribute: bool, _rendering: bool) -> Option<u8> {

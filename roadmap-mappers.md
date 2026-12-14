@@ -17,10 +17,10 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 
 | Phase | Mapper(s) | Status |
 |------:|-----------|--------|
-| 0 | Cross-cutting: bus/cartridge routing, loader, tooling | in progress (mapper-write trace done) |
+| 0 | Cross-cutting: bus/cartridge routing, loader, tooling | in progress (trace, open bus, bus routing tests, reset policy done; loader sizes, bus-conflict policy and CI open) |
 | 1 | **Action 53 (28)** | code and tests done; waiting for ROM verification on a real `action_53_volume_1.nes` |
 | 2 | BNROM / NINA-001 (34) | code and tests done; waiting for `mosh_lift.nes` with a trace |
-| 3 | Sunsoft FME-7 (69) | not started |
+| 3 | Sunsoft FME-7 (69) | audit, fixes and tests done; open: Sunsoft 5B audio, IRQ poll point, ROM check with `Bobl.nes` |
 | 4 | MMC1 (1) | not started |
 | 5 | MMC3 family (4, 118, 206) | not started |
 | 6 | NROM (0) | not started |
@@ -65,15 +65,20 @@ bus in front of the cartridge went unnoticed.
 
 - [x] `$5000-$5015` is claimed for the MMC5 audio registers **only** when the board is an MMC5
       (`Cartridge::has_mmc5_audio`); before, every board lost writes there (BUG-030).
-- [ ] Audit every other `Bus` arm in front of `$4020-$FFFF` for address ranges a mapper may decode
-      (`$4100`-`$5FFF` expansion registers, `$6000-$7FFF` windows) and add a through-the-bus test
-      per board that decodes below `$8000` (NINA-03, Jaleco 87/140, NINA-001, FME-7, MMC5, Action 53).
-- [ ] Reads of unmapped `$4020-$5FFF` return the open-bus value instead of `0`
-      (`Cartridge::cpu_read` says "0 is close enough"); check no mapper relies on the `0`.
+- [x] Audited every other `Bus` arm in front of `$4020-$FFFF`; through-the-bus tests exist for every board that
+      decodes below `$8000`: NINA-03 (`nina03_register_decodes_a8_and_reaches_the_mapper_through_the_bus`), Jaleco 87
+      and 140 (`jaleco_registers_in_the_6000_window_...`), NINA-001, FME-7 and Action 53.
+- [ ] MMC5 registers (`$5100-$5206`, `$5C00-$5FFF`) through the bus: only the audio-window visibility is covered
+      (moved to Phase 16).
+- [x] Reads nothing drives return the open-bus value instead of `0` (BUG-034): unmapped `$4020-$5FFF` and PRG RAM
+      that a register disabled or deselected. `Cartridge::cpu_read_driven` is the source of truth; the full test
+      suite passes, so no board relied on the `0`.
 - [x] Mapper-write trace for bug reports: `RUNES_MAPPER_TRACE=1` prints `frame, scanline, address, value`
       for every write that reaches the cartridge (`Bus::trace_mapper_write`; PC is not available at the bus).
-- [ ] Define and test what `Nes::reset` does to mapper state per board (Action 53 and most discrete
-      boards keep it; check MMC1 shift register, MMC3 IRQ, FME-7 IRQ).
+- [x] Policy: `Nes::reset` never touches the cartridge (no supported board wires its registers to the CPU reset
+      line), so mapper registers survive it. Tested for Action 53, FME-7 and MMC3
+      (`warm_reset_keeps_mapper_registers`). MMC1's shift register and the IRQ counters are covered in their phases.
+- [ ] Reset is `#[cfg(test)]` only (`BUGS.md` OPEN-005): the shipped binary has no warm reset to exercise this.
 - [ ] ROM loader: non-power-of-two PRG/CHR sizes, NES 2.0 size fields, PRG-RAM/CHR-RAM/battery sizes
       taken from the header, trainer, and clear errors for unsupported variants (also in `ROADMAP.md`).
 - [ ] Bus conflicts: `ROADMAP.md` ticks "CNROM ... bus-conflict behavior where required", but only
@@ -116,9 +121,9 @@ Reported symptom: `action_53_volume_1.nes` works until Start is pressed, then se
       mode, 128 KiB) gave the wrong bank.
 - [x] **BUG-032** A NES 2.0 header stating less than 32 KiB of CHR RAM made the four CHR banks alias each other
       (breaks CNROM-style games such as the Vol. 3 game that needs 32 KiB). The size is now at least 32 KiB.
-- [ ] Non-power-of-two PRG images: the bank number wraps by modulo, so the power-up `$C000` bank is not the
-      last bank for such images (power-of-two builds, which a real cart always is, are unaffected). Decide:
-      wrap to the next power of two, or pin the last bank until the first `$80`/`$81` write.
+- [x] **BUG-036** Non-power-of-two PRG images: until the first `$80`/`$81` write the `$C000` half is the image's real
+      last bank (a trimmed dump still finds its reset vector); afterwards banks wrap on the next power of two and a
+      bank past the end of the image reads `$FF`.
 
 ### 1C - Tests
 
@@ -134,7 +139,8 @@ Reported symptom: `action_53_volume_1.nes` works until Start is pressed, then se
       to RAM, selects `$81`/`$80` through `$5000`, jumps through `$FFFC` of the new bank)
 - [x] `mmc5_audio_registers_are_only_visible_on_an_mmc5_board` (the fix must not disturb MMC5)
 - [x] Mapper 28 with odd PRG sizes and CHR-ROM headers is in the hostile-input sweep (it loops over `SUPPORTED_MAPPERS`).
-- [ ] A test that `Nes::reset` leaves the Action 53 registers unchanged (needs the Phase 0 reset item).
+- [x] `warm_reset_keeps_mapper_registers` (Action 53 part): `Nes::reset` leaves the registers unchanged.
+- [x] `action53_odd_sized_image_boots_from_its_real_last_bank`
 
 ### 1D - ROM verification (needs files that are not in the repo)
 
@@ -180,18 +186,54 @@ Status: **code and tests done; ROM verification pending.**
 
 ## Phase 3 - Sunsoft FME-7 (iNES 69)
 
-Spec: the Sunsoft FME-7 page. Code: `fme7.rs`. Open report: `Bobl.nes`.
+Spec: <https://www.nesdev.org/wiki/Sunsoft_FME-7> (and the Sunsoft 5B page for the audio chip). Code: `fme7.rs`.
+Open report: `Bobl.nes`. Status: **audit, fixes and tests done; ROM check and 5B audio open.**
 
-- [ ] Command port `$8000-$9FFF` / parameter port `$A000-$BFFF`: decode of mirrored addresses and command masks.
-- [ ] PRG commands 9-11 (6-bit banks), `$E000-$FFFF` fixed to the last bank, `$6000` ROM/RAM window bits (RAM
-      select, RAM enable) and battery behaviour.
-- [ ] CHR: eight 1 KiB banks; mirroring command values 0-3.
-- [ ] IRQ: 16-bit down counter clocked every CPU cycle, enable bit vs counter-enable bit, acknowledge on a write
-      to command 13, wrap behaviour. The code advances the counter per instruction, so check how late the IRQ
-      can fire against Tepples's FME-7 timer test (mentioned on his wiki page).
-- [ ] Through-the-bus test that an FME-7 IRQ interrupts the CPU at the expected cycle.
-- [ ] Optional: Sunsoft 5B expansion audio (listed in `ROADMAP.md`).
-- [ ] Game check: `Bobl.nes`, then one more FME-7 game.
+### 3A - Spec audit
+
+- [x] Command port `$8000-$9FFF` (low four bits select the command) and parameter port `$A000-$BFFF`: the whole 8 KiB
+      of each decodes (`fme7_ports_decode_the_whole_8k_and_the_command_is_four_bits`).
+- [x] Commands 0-7: eight 1 KiB CHR banks (ROM or RAM). Commands 9-B: three 8 KiB PRG banks (6 bits), `$E000-$FFFF`
+      fixed to the last bank.
+- [x] Command 8 and the `$6000-$7FFF` window: bits 0-5 bank, bit 6 RAM select, bit 7 RAM enable (ignored for ROM);
+      ROM ignores writes; **RAM selected but disabled reads open bus and ignores writes** (BUG-034).
+- [x] Command C: mirroring 0 vertical, 1 horizontal, 2 one-screen lower, 3 one-screen upper; only two bits count.
+- [x] Command D: bit 0 IRQ enable, bit 7 counter enable, any write acknowledges the IRQ. E/F: counter low/high.
+- [x] IRQ counter: 16-bit down counter, one decrement per CPU cycle while the counter bit is set, the IRQ is raised
+      on the wrap `$0000 -> $FFFF` and only while the IRQ bit is set; the counter keeps wrapping every 65536
+      cycles (`fme7_irq_enable_and_counter_enable_are_separate_bits`).
+- [x] `$C000-$FFFF` writes are the 5B audio ports and never touch the banking.
+- [x] PRG RAM battery and size come from the header (shared `Cartridge` code, not mapper specific).
+
+### 3B - Bugs found and fixed
+
+- [x] **BUG-034** a disabled `$6000` RAM returned `0` instead of the open-bus value.
+- [x] **BUG-035** a counter write was charged the cycles of its whole instruction; the bus now runs the counter up to
+      the cycle of the write (`Mapper::needs_cycle_sync`).
+- [ ] The IRQ line is sampled after the whole instruction, not one cycle before its end like the APU's
+      (`Nes::run_frame`): an IRQ raised on the final cycle is taken one instruction early. Compare with Tepples's
+      FME-7 timer test before changing it, because the MMC3 path shares the sample.
+
+### 3C - Tests
+
+- [x] Unit: `fme7_banks_prg_chr_and_mirroring`, `fme7_6000_window_switches_between_rom_and_ram`,
+      `fme7_irq_fires_on_counter_wrap_and_is_acknowledged`, `fme7_counter_is_independent_of_how_cycles_are_chunked`,
+      `fme7_irq_enable_and_counter_enable_are_separate_bits`, `fme7_ports_decode_the_whole_8k_and_the_command_is_four_bits`.
+- [x] Through the bus: `fme7_irq_interrupts_the_cpu_once_through_the_bus` (a real program programs the counter,
+      `CLI`s, takes exactly one IRQ and acknowledges it), `fme7_counter_enable_lands_on_the_cycle_of_the_write`,
+      `fme7_disabled_ram_window_reads_open_bus_through_the_bus`.
+- [x] Mapper 69 is in the hostile-input sweep; `warm_reset_keeps_mapper_registers` covers reset.
+
+### 3D - Still open
+
+- [ ] Sunsoft 5B expansion audio (`$C000` register select, `$E000` data): three square channels, noise and envelope
+      on the YM2149-derived chip, mixed into the APU output like the MMC5 pulses. Only *Gimmick!* (Japan) used it on
+      a retail cartridge; a homebrew like `Bobl.nes` may. Run it with `RUNES_MAPPER_TRACE=1`: writes to `$C000/$E000`
+      mean the game expects audio.
+- [ ] Game check: `Bobl.nes`, then one more FME-7 game (*Batman: Return of the Joker* or *Hebereke*).
+- [ ] If `Bobl.nes` still glitches: attach the trace (command/parameter sequence per frame) to `BUGS.md`.
+
+**Done when:** 3D is ticked (5B audio may be dropped with a note if no game in scope uses it).
 
 ## Phase 4 - MMC1 (iNES 1)
 
@@ -278,6 +320,7 @@ Spec: the MMC3 page, TxSROM (118), Namco 108 (206). Code: `mmc3.rs`. Known: `BUG
 
 ## Phase 16 - MMC5 (iNES 5)
 
+- [ ] Through-the-bus test for the `$5100-$5206` / `$5C00-$5FFF` registers (from Phase 0).
 - [ ] Register-by-register audit of `$5100-$5206` and `$5C00-$5FFF` against the MMC5 page: PRG/CHR modes, PRG RAM
       banking and protection, ExRAM modes, fill mode, split screen, multiplier, scanline IRQ and in-frame flag.
 - [ ] Expansion audio (pulse x2 and PCM at `$5000-$5015`): its through-the-bus path is now MMC5-only (BUG-030),

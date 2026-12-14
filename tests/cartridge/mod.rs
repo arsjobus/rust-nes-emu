@@ -1249,3 +1249,123 @@ fn bnrom_ignores_the_nina_registers_and_uses_all_eight_bits() {
     cart.cpu_write(0x8000, 0xfe);
     assert_eq!(cart.cpu_read(0x8100), 0x12);
 }
+
+// ---- open bus, odd-sized Action 53 images, FME-7 counter ----------------
+
+#[test]
+fn cartridge_reports_which_reads_nothing_drives() {
+    for mapper in [0u8, 1, 4, 28, 34, 69] {
+        let cart = make_cart(mapper, 4, 0, false);
+        for addr in [0x4020u16, 0x4fff, 0x5fff] {
+            assert_eq!(
+                cart.cpu_read_driven(addr),
+                None,
+                "mapper {mapper} {addr:#06x}"
+            );
+            assert_eq!(cart.cpu_read(addr), 0, "peeks stay deterministic");
+        }
+        assert!(cart.cpu_read_driven(0x8000).is_some());
+    }
+    // FME-7 with RAM selected but disabled.
+    let mut cart = make_cart(69, 8, 8, false);
+    fme7(&mut cart, 8, 0x40);
+    assert_eq!(cart.cpu_read_driven(0x6000), None);
+    fme7(&mut cart, 8, 0xc0);
+    assert!(cart.cpu_read_driven(0x6000).is_some());
+}
+
+#[test]
+fn action53_odd_sized_image_boots_from_its_real_last_bank() {
+    // 12 x 16 KiB (192 KiB): not a power of two.
+    let mut cart = make_cart(28, 12, 0, false);
+    assert_eq!(cart.cpu_read(0xc000), 11, "reset vector bank at power-up");
+
+    // Once programmed the board wraps like address lines: bank 15 of the
+    // 256 KiB chip is past the end of the image and reads as blank flash.
+    action53(&mut cart, 0x81, 0xff);
+    action53(&mut cart, 0x80, 0x3c);
+    assert_eq!(cart.cpu_read(0xc000), 0xff);
+    // Banks inside the image still map normally.
+    action53(&mut cart, 0x81, 0x04); // 16 KiB banks 8..=9 in 32 KiB mode
+    action53(&mut cart, 0x80, 0x00); // 32 KiB game size: the outer bank passes through
+    action53(&mut cart, 0x01, 0);
+    assert_eq!(cart.cpu_read(0x8000), 8);
+    assert_eq!(cart.cpu_read(0xc000), 9);
+}
+
+#[test]
+fn fme7_counter_is_independent_of_how_cycles_are_chunked() {
+    for chunks in [vec![1u32; 40], vec![4; 10], vec![40], vec![7, 13, 20]] {
+        let mut cart = make_cart(69, 8, 8, false);
+        fme7(&mut cart, 14, 39);
+        fme7(&mut cart, 15, 0);
+        fme7(&mut cart, 13, 0x81);
+        for cycles in &chunks {
+            cart.clock_cpu(*cycles);
+        }
+        assert!(
+            cart.irq_pending(),
+            "{chunks:?}: 40 cycles wrap a counter of 39"
+        );
+        let mut cart = make_cart(69, 8, 8, false);
+        fme7(&mut cart, 14, 39);
+        fme7(&mut cart, 15, 0);
+        fme7(&mut cart, 13, 0x81);
+        for cycles in &chunks {
+            cart.clock_cpu(*cycles);
+        }
+        fme7(&mut cart, 13, 0x81);
+        assert!(!cart.irq_pending());
+    }
+}
+
+#[test]
+fn fme7_irq_enable_and_counter_enable_are_separate_bits() {
+    // Counter runs, IRQ masked: the counter wraps silently.
+    let mut cart = make_cart(69, 8, 8, false);
+    fme7(&mut cart, 14, 0);
+    fme7(&mut cart, 15, 0);
+    fme7(&mut cart, 13, 0x80);
+    cart.clock_cpu(5);
+    assert!(!cart.irq_pending());
+
+    // Counter wraps every 65536 cycles while the IRQ stays enabled.
+    fme7(&mut cart, 13, 0x81);
+    cart.clock_cpu(65536 - 5 + 1 - 1); // counter is 0xFFFB; one short of the wrap
+    assert!(!cart.irq_pending());
+    cart.clock_cpu(1);
+    assert!(cart.irq_pending());
+}
+
+#[test]
+fn fme7_ports_decode_the_whole_8k_and_the_command_is_four_bits() {
+    let mut cart = make_cart(69, 8, 8, false);
+    // Command port anywhere in $8000-$9FFF, parameter port anywhere in $A000-$BFFF.
+    cart.cpu_write(0x9fff, 0x09);
+    cart.cpu_write(0xbfff, 0x05); // PRG bank at $8000 = 8 KiB bank 5 => 16 KiB unit 2
+    assert_eq!(cart.cpu_read(0x8000), 2);
+
+    // Only the low four bits of the command select a command: $1A = command $A.
+    cart.cpu_write(0x8000, 0x1a);
+    cart.cpu_write(0xa000, 0x06); // bank 6 at $A000 => unit 3
+    assert_eq!(cart.cpu_read(0xa000), 3);
+
+    // All four mirroring values, including both one-screen pages.
+    for (value, expected) in [
+        (0u8, super::Mirroring::Vertical),
+        (1, super::Mirroring::Horizontal),
+        (2, super::Mirroring::OneScreenLower),
+        (3, super::Mirroring::OneScreenUpper),
+    ] {
+        fme7(&mut cart, 12, value);
+        assert_eq!(cart.mirroring, expected, "value {value}");
+    }
+    // Only the low two bits count.
+    fme7(&mut cart, 12, 0xfd);
+    assert_eq!(cart.mirroring, super::Mirroring::Horizontal);
+
+    // $C000-$FFFF are the 5B audio ports: they must not disturb the banking.
+    cart.cpu_write(0xc000, 0x09);
+    cart.cpu_write(0xe000, 0x00);
+    assert_eq!(cart.cpu_read(0x8000), 2);
+}

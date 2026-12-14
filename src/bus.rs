@@ -202,7 +202,9 @@ impl Bus {
             0x5000..=0x5015 if self.ppu.cart.has_mmc5_audio() => self.apu.cpu_read(addr),
 
             0x4020..=0xffff => {
-                let value = self.ppu.cart.cpu_read_mut(addr);
+                // Nothing on the board drives the bus for unmapped
+                // addresses or disabled PRG RAM: the last value stays.
+                let value = self.ppu.cart.cpu_read_mut(addr).unwrap_or(self.open_bus);
                 if addr >= 0x8000 {
                     self.apu.mmc5_pcm_read(value);
                 }
@@ -275,6 +277,11 @@ impl Bus {
 
             0x4020..=0xffff => {
                 self.trace_mapper_write(addr, value, false);
+                if self.ppu.cart.needs_cycle_sync() {
+                    // Count the cycles that came before this write first,
+                    // so a counter write lands on the right cycle.
+                    self.sync_apu_to_access();
+                }
                 self.ppu.cart.cpu_write(addr, value);
             }
         }

@@ -222,3 +222,33 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
   plus register read-back, power-up banks, fixed mirroring and through-the-bus tests.
 - **Status:** not verified against `mosh_lift.nes` (not in the repository). Run it with `RUNES_MAPPER_TRACE=1` and
   attach the output if it is still wrong.
+
+### BUG-034: reads nothing drives returned `0` instead of the open-bus value
+
+- **Cause:** `Cartridge::cpu_read` answered `0` for unmapped `$4020-$5FFF` and for PRG RAM that a mapper register had
+  disabled or deselected (FME-7 command 8). Hardware leaves the data bus floating, so the CPU reads the last value on
+  it; code that probes those addresses (or reads a disabled RAM) saw a constant instead.
+- **Fix:** `Cartridge::cpu_read_driven` returns `None` when no chip drives the bus, and `Bus` substitutes its open-bus
+  latch. `Cartridge::cpu_read` keeps returning `0` for peeks and unit tests.
+  Tests: `unmapped_cartridge_space_reads_the_last_bus_value`, `fme7_disabled_ram_window_reads_open_bus_through_the_bus`,
+  `cartridge_reports_which_reads_nothing_drives`.
+
+### BUG-035: FME-7 counter writes were charged the cycles of the whole instruction
+
+- **Cause:** the cartridge was clocked only after an instruction (or at an APU access), so `STA $A000` that enabled the
+  IRQ counter counted all four of its cycles after the write although three of them came before it.
+- **Fix:** a mapper whose counter is visible through its registers returns `true` from `Mapper::needs_cycle_sync`; the
+  bus then runs the counter up to the cycle of the write first (the same mechanism the APU registers use). Only the
+  FME-7 asks for it.
+  Tests: `fme7_counter_enable_lands_on_the_cycle_of_the_write`, `fme7_irq_interrupts_the_cpu_once_through_the_bus`,
+  `fme7_counter_is_independent_of_how_cycles_are_chunked`, `fme7_irq_enable_and_counter_enable_are_separate_bits`.
+- **Limit:** the IRQ line is still sampled after the whole instruction rather than one cycle before its end, so an IRQ
+  raised on an instruction's final cycle is taken one instruction early. Tepples's FME-7 timer test would show it.
+
+### BUG-036: Action 53 images that are not a power of two booted from a wrong bank
+
+- **Cause:** bank numbers wrapped by modulo of the image's bank count, so for a 192 KiB image the power-up outer bank
+  `$FF` did not select the last bank where the reset vector lives.
+- **Fix:** until a game writes `$80` or `$81` the `$C000` half is the image's real last bank; afterwards bank numbers
+  wrap on the next power of two (address lines) and a bank past the end of the image reads `$FF` (blank flash).
+  Test: `action53_odd_sized_image_boots_from_its_real_last_bank`.

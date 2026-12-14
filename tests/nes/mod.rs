@@ -108,11 +108,13 @@ fn mmc5_audio_registers_are_only_visible_on_an_mmc5_board() {
     let mut mmc5 = Nes::new(make_cart(5, 8, 8, false));
     assert_eq!(mmc5.bus.read(0x5010) & 1, 1);
 
-    // ...but other boards must not answer from the MMC5 APU.
+    // ...but other boards must not answer from the MMC5 APU: nothing
+    // drives the bus there, so the last value on it floats through.
     for mapper in [0u8, 28, 34] {
         let mut nes = Nes::new(make_cart(mapper, 4, 0, false));
-        assert_eq!(nes.bus.read(0x5010), 0, "mapper {mapper}");
-        assert_eq!(nes.bus.read(0x5015), 0, "mapper {mapper}");
+        nes.bus.write(0x0200, 0x5a);
+        assert_eq!(nes.bus.read(0x5010), 0x5a, "mapper {mapper}");
+        assert_eq!(nes.bus.read(0x5015), 0x5a, "mapper {mapper}");
     }
 }
 
@@ -220,4 +222,176 @@ fn mapper_trace_lines_name_frame_line_address_and_value() {
         "[mapper] frame=12 line=241 $7FFD <- $03"
     );
     assert!(format_mapper_trace(0, 0, 0x8000, 0xff, true).ends_with("(rmw)"));
+}
+
+// ---- Phase 0 / 3: registers below $8000 and cycle-driven counters ------
+
+/// A 32 KiB mapper 69 image with CHR RAM whose fixed last bank (`$E000`)
+/// programs the IRQ counter for 1000 CPU cycles, enables the IRQ and the
+/// counter, runs `CLI` and spins. The handler at `$E100` counts the IRQ in
+/// `$00`, then acknowledges it and stops the counter through command 13.
+fn fme7_irq_image() -> Vec<u8> {
+    let mut data = crate::cartridge::test_support::raw_ines(2, 0, 0x50, 0x40);
+    let last_bank = 16 + 3 * 0x2000; // 8 KiB bank 3, mapped at $E000
+    let main = [
+        0xa9, 0x40, 0x8d, 0x17, 0x40, // LDA #$40 : STA $4017  (no APU frame IRQ)
+        0xa9, 0x0e, 0x8d, 0x00, 0x80, // LDA #$0E : STA $8000  (command 14: counter low)
+        0xa9, 0xe8, 0x8d, 0x00, 0xa0, // LDA #$E8 : STA $A000
+        0xa9, 0x0f, 0x8d, 0x00, 0x80, // LDA #$0F : STA $8000  (command 15: counter high)
+        0xa9, 0x03, 0x8d, 0x00, 0xa0, // LDA #$03 : STA $A000  => 1000
+        0xa9, 0x0d, 0x8d, 0x00, 0x80, // LDA #$0D : STA $8000  (command 13: control)
+        0xa9, 0x81, 0x8d, 0x00, 0xa0, // LDA #$81 : STA $A000  IRQ + counter on
+        0x58, // CLI
+        0x4c, 0x24, 0xe0, // JMP $E024
+    ];
+    data[last_bank..last_bank + main.len()].copy_from_slice(&main);
+    let handler = [
+        0xe6, 0x00, // INC $00
+        0xa9, 0x0d, 0x8d, 0x00, 0x80, // LDA #$0D : STA $8000
+        0xa9, 0x00, 0x8d, 0x00, 0xa0, // LDA #$00 : STA $A000  acknowledge, stop counter
+        0x40, // RTI
+    ];
+    data[last_bank + 0x100..last_bank + 0x100 + handler.len()].copy_from_slice(&handler);
+    for (vector, target) in [(0x1ffau16, 0xe024u16), (0x1ffc, 0xe000), (0x1ffe, 0xe100)] {
+        let at = last_bank + vector as usize;
+        data[at..at + 2].copy_from_slice(&target.to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn fme7_irq_interrupts_the_cpu_once_through_the_bus() {
+    let cart = crate::cartridge::test_support::load_image(&fme7_irq_image()).unwrap();
+    let mut nes = Nes::new(cart);
+    nes.run_frame();
+    assert_eq!(nes.bus.ram[0], 1, "the IRQ never reached the CPU");
+    for _ in 0..3 {
+        nes.run_frame();
+    }
+    assert_eq!(nes.bus.ram[0], 1, "the acknowledge must stop the IRQ line");
+}
+
+/// A counter write made on the last cycle of an instruction must not be
+/// charged the cycles that came before it: the bus brings the counter up
+/// to the write first (`needs_cycle_sync`).
+#[test]
+fn fme7_counter_enable_lands_on_the_cycle_of_the_write() {
+    let mut nes = Nes::new(make_cart(69, 8, 8, false));
+    nes.bus.write(0x8000, 14);
+    nes.bus.write(0xa000, 10); // counter = 10
+    nes.bus.write(0x8000, 15);
+    nes.bus.write(0xa000, 0);
+    nes.bus.write(0x8000, 13);
+
+    // `STA $A000` (4 cycles) enabling the counter writes on its last
+    // cycle: three cycles pass first, then one remains afterwards.
+    nes.bus.set_access_cycle(3, false);
+    nes.bus.write(0xa000, 0x81);
+    let ahead = nes.bus.take_apu_advanced();
+    assert_eq!(ahead, 3);
+    nes.bus.clock_apu(4 - ahead);
+
+    // One cycle has counted (10 -> 9); nine more reach 0, the tenth wraps.
+    nes.bus.clock_apu(9);
+    assert!(!nes.bus.ppu.cart.irq_pending(), "fired a cycle too early");
+    nes.bus.clock_apu(1);
+    assert!(nes.bus.ppu.cart.irq_pending(), "fired a cycle too late");
+}
+
+#[test]
+fn fme7_disabled_ram_window_reads_open_bus_through_the_bus() {
+    let mut nes = Nes::new(make_cart(69, 8, 8, false));
+    nes.bus.write(0x8000, 8);
+    nes.bus.write(0xa000, 0xc0); // RAM selected and enabled
+    nes.bus.write(0x6000, 0x3c);
+    assert_eq!(nes.bus.read(0x6000), 0x3c);
+
+    nes.bus.write(0x8000, 8);
+    nes.bus.write(0xa000, 0x40); // RAM selected, disabled
+    nes.bus.write(0x0200, 0xa5); // the last value on the bus
+    assert_eq!(
+        nes.bus.read(0x6000),
+        0xa5,
+        "a disabled RAM does not drive the bus"
+    );
+}
+
+#[test]
+fn unmapped_cartridge_space_reads_the_last_bus_value() {
+    for mapper in [0u8, 1, 4, 34, 69] {
+        let mut nes = Nes::new(make_cart(mapper, 4, 0, false));
+        for addr in [0x4020u16, 0x4fff, 0x5fff] {
+            nes.bus.write(0x0300, 0x6e);
+            assert_eq!(nes.bus.read(addr), 0x6e, "mapper {mapper} at {addr:#06x}");
+        }
+    }
+}
+
+/// Reset does not touch the cartridge: no board in `SUPPORTED` has its
+/// registers wired to the CPU reset line.
+#[test]
+fn warm_reset_keeps_mapper_registers() {
+    // Action 53: outer bank 2, 32 KiB mode.
+    let mut nes = Nes::new(make_cart(28, 16, 0, false));
+    nes.bus.write(0x5000, 0x81);
+    nes.bus.write(0x8000, 2);
+    nes.bus.write(0x5000, 0x80);
+    nes.bus.write(0x8000, 0x30);
+    let before = (nes.bus.read(0x8000), nes.bus.read(0xc000));
+    nes.reset();
+    assert_eq!((nes.bus.read(0x8000), nes.bus.read(0xc000)), before);
+
+    // FME-7: PRG bank and the IRQ counter.
+    let mut nes = Nes::new(make_cart(69, 8, 8, false));
+    nes.bus.write(0x8000, 9);
+    nes.bus.write(0xa000, 4);
+    nes.reset();
+    assert_eq!(nes.bus.read(0x8000), 2);
+
+    // MMC3: R6.
+    let mut nes = Nes::new(make_cart(4, 8, 4, true));
+    nes.bus.write(0x8000, 6);
+    nes.bus.write(0x8001, 3);
+    nes.reset();
+    assert_eq!(nes.bus.read(0x8000), 1);
+}
+
+#[test]
+fn nina03_register_decodes_a8_and_reaches_the_mapper_through_the_bus() {
+    let mut nes = Nes::new(make_cart(79, 4, 8, false)); // 2 x 32 KiB, 8 CHR units
+    // The register answers where A15-A13 = 010 and A8 = 1; the other
+    // address bits are not decoded.
+    nes.bus.write(0x4200, 0x0b); // A8 clear: not the register
+    assert_eq!(nes.bus.read(0x8000), 0);
+    nes.bus.write(0x4000, 0x0b); // below the expansion window
+    assert_eq!(nes.bus.read(0x8000), 0);
+    nes.bus.write(0x6100, 0x0b); // A13 set: not the register
+    assert_eq!(nes.bus.read(0x8000), 0);
+    nes.bus.write(0x41ff, 0x0b); // PRG bank 1, CHR 3
+    assert_eq!(nes.bus.read(0x8000), 2);
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 3);
+    nes.bus.write(0x5100, 0x00); // mirrored at $5100
+    assert_eq!(nes.bus.read(0x8000), 0);
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 0);
+}
+
+#[test]
+fn jaleco_registers_in_the_6000_window_reach_the_mapper_through_the_bus() {
+    // Mapper 87: bits 0 and 1 swapped.
+    let mut nes = Nes::new(make_cart(87, 2, 4, false));
+    nes.bus.write(0x6000, 0x01);
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 2);
+    nes.bus.write(0x7fff, 0x02);
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 1);
+    nes.bus.write(0x8000, 0x03); // no register up here
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 1);
+
+    // Mapper 140: PRG in bits 4-5, CHR in bits 0-3.
+    let mut nes = Nes::new(make_cart(140, 16, 8, false));
+    nes.bus.write(0x6000, 0x23);
+    assert_eq!(nes.bus.read(0x8000), 4);
+    assert_eq!(nes.bus.read(0xc000), 5);
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 3);
+    nes.bus.write(0x8000, 0x10);
+    assert_eq!(nes.bus.read(0x8000), 4, "no register at $8000");
 }
