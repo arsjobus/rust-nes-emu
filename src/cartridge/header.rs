@@ -16,6 +16,10 @@ pub(super) struct RomHeader {
     pub chr_ram_size: usize,
     /// Bytes of battery-backed PRG RAM the header asks for.
     pub save_size: usize,
+    /// Total PRG RAM (volatile plus battery-backed) the header declares,
+    /// 0 when a NES 2.0 header states none. iNES 1.0 counts byte 8 in 8 KiB
+    /// units (0 means one unit).
+    pub prg_ram_size: usize,
 }
 
 impl RomHeader {
@@ -81,6 +85,17 @@ impl RomHeader {
             (data[8] as usize).max(1) * 8192
         };
 
+        // Total PRG RAM, which boards that bank it (MMC1 SOROM / SXROM /
+        // SZROM) need to tell apart from the plain 8 KiB boards.
+        let prg_ram_size = if nes2 {
+            let size = |nibble: u8| if nibble == 0 { 0 } else { 64usize << nibble };
+            size(data[10] & 0x0f) + size(data[10] >> 4)
+        } else if dirty {
+            8192
+        } else {
+            (data[8] as usize).max(1) * 8192
+        };
+
         Ok(Self {
             prg_units,
             chr_units,
@@ -92,6 +107,7 @@ impl RomHeader {
             battery: flags6 & 2 != 0,
             chr_ram_size,
             save_size,
+            prg_ram_size,
         })
     }
 

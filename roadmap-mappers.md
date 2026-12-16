@@ -21,7 +21,7 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 1 | **Action 53 (28)** | code and tests done; waiting for ROM verification on a real `action_53_volume_1.nes` |
 | 2 | BNROM / NINA-001 (34) | code and tests done; waiting for `mosh_lift.nes` with a trace |
 | 3 | Sunsoft FME-7 (69) | audit, fixes and tests done; open: Sunsoft 5B audio, IRQ poll point, ROM check with `Bobl.nes` |
-| 4 | MMC1 (1) | not started |
+| 4 | MMC1 (1, 155) | audit, fixes and tests done; waiting for ROM verification (Shinsenden, Dr. Mario, an SXROM/SZROM game) |
 | 5 | MMC3 family (4, 118, 206) | not started |
 | 6 | NROM (0) | not started |
 | 7 | UxROM (2, 180) | not started |
@@ -235,17 +235,88 @@ Open report: `Bobl.nes`. Status: **audit, fixes and tests done; ROM check and 5B
 
 **Done when:** 3D is ticked (5B audio may be dropped with a note if no game in scope uses it).
 
-## Phase 4 - MMC1 (iNES 1)
+## Phase 4 - MMC1 (iNES 1, 155)
 
-Spec: the SxROM / MMC1 pages. Code: `mmc1.rs`.
+Spec: <https://www.nesdev.org/wiki/MMC1> (registers, connection variants, revisions),
+[Programming MMC1](https://www.nesdev.org/wiki/Programming_MMC1), [SxROM](https://www.nesdev.org/wiki/SxROM),
+[NES 2.0 submappers](https://www.nesdev.org/wiki/NES_2.0_submappers#001:_MMC1). Code: `mmc1.rs`.
+Status: **audit, fixes and tests done; ROM verification pending.**
 
-- [ ] Serial port: five-write shift, reset bit (`$80`) forcing PRG mode 3, ignore of the second write of a
-      read-modify-write instruction (already hooked through `ignores_consecutive_writes`; add a test through `Bus`).
-- [ ] PRG modes 0-3, 512 KiB SUROM outer bit from CHR bank 0, CHR 4 KiB/8 KiB modes with CHR RAM.
-- [ ] **PRG RAM banking for SOROM/SXROM** (CHR bank bits 2-3 select the RAM bank): not present in the code as read.
-- [ ] PRG RAM enable bit and the MMC1A / MMC1B difference; battery saves.
-- [ ] Power-up register state and what `Nes::reset` does to the shift register.
-- [ ] ROMs: whichever MMC1 test ROMs the collection holds, plus one game per board (SNROM, SOROM, SUROM, SXROM).
+### 4A - Spec audit
+
+- [x] Serial port: five writes with bit 7 clear, LSB first; the fifth write copies `D0:SR` into the register chosen by
+      address bits 14-13 and clears the shift register; the earlier writes can be anywhere in `$8000-$FFFF`
+      (`mmc1_address_bits_14_and_13_pick_the_register_on_the_fifth_write_only`).
+- [x] Reset write (bit 7): clears the shift register, ORs `$0C` into Control, leaves CHR mode, mirroring and the bank
+      registers alone (`mmc1_reset_leaves_chr_mode_and_mirroring_alone`, `mmc1_reset_restores_switchable_first_prg_bank_mode`).
+- [x] Control: mirroring 0/1 one-screen, 2 vertical, 3 horizontal; PRG modes 0/1 32 KiB (low bit ignored), 2 first bank
+      fixed, 3 last bank fixed; CHR mode 8 KiB/4 KiB (`mmc1_prg_modes_follow_the_wiki_table`).
+- [x] CHR: 8 KiB mode ignores bit 0 of CHR bank 0; 8 KiB of CHR (ROM or RAM) uses only the low bit
+      (`mmc1_chr_ram_8k_ignores_the_high_bank_bits`).
+- [x] PRG register: 4-bit bank; bit 4 is the MMC1B RAM disable (RAM then reads open bus and ignores writes).
+- [x] **Consecutive-cycle writes:** the data bit of the second write is ignored, its bit 7 reset never is (BUG-037).
+- [x] **SEROM / SHROM / SH1ROM (32 KiB PRG):** unbanked, `$E000` has no function (BUG-039).
+- [x] **SUROM / SXROM (512 KiB):** CHR bank 0 bit 4 is PRG A18 for every slot including the fixed bank
+      (`mmc1_outer_prg_bank_applies_to_every_prg_mode_and_the_fixed_bank`).
+- [x] **PRG RAM banking:** SXROM bits 3-2, SOROM bit 3, SZROM bit 4, chosen from the header's PRG RAM size (BUG-038).
+- [x] **SNROM:** CHR bank 0 bit 4 also disables PRG RAM; SKROM and SUROM are not affected (BUG-040).
+- [x] **MMC1A (mapper 155):** RAM always enabled; `$E000` bit 4 makes bit 3 drive A17 for the fixed bank (BUG-040).
+- [x] NES 2.0 submapper 7 (KS-7058): mirroring stays as the header says.
+- [x] Power-up: Control `$0C` plus the header mirroring bit, PRG mode 3, bank 0 (`mmc1_power_up_state_is_prg_mode_3_bank_0`).
+- [x] Reset policy: `Nes::reset` does not touch the cartridge, so the shift register and registers survive it, as on the
+      board (nothing in the MMC1 is wired to the CPU reset line).
+
+### 4B - Bugs found and fixed
+
+- [x] **BUG-037** the whole second write of a read-modify-write was dropped, including a bit 7 reset (*Shinsenden*).
+- [x] **BUG-038** no PRG RAM banking for SOROM, SXROM, SZROM.
+- [x] **BUG-039** PRG ROM banking applied to the 32 KiB boards that do not connect it.
+- [x] **BUG-040** no MMC1A, no SNROM RAM disable, no submapper 7 mirroring.
+
+### 4C - Tests
+
+- [x] 19 new tests (names in `BUGS.md`); 12 of them fail on the previous code, the rest guard behaviour that must not
+      change (SKROM and SUROM bit 4, 8 KiB RAM stability, the data bit staying ignored).
+- [x] Through the bus: `mmc1_rmw_second_write_keeps_its_reset_through_the_bus`,
+      `mmc1_rmw_second_write_data_bit_is_dropped_through_the_bus` (go through `Bus::write_rmw`).
+- [x] Mapper 1 and 155 are in the hostile-input sweep (it loops over `SUPPORTED_MAPPERS`).
+- [ ] Through the bus with a real instruction stream: assemble `INC abs` on a `$FF` byte (*Bill & Ted*) and `RRA abs,X`
+      (*Shinsenden*) and run them on `Nes`. The bus-level tests cover `write_rmw`; this would also cover the CPU's
+      write order for the illegal opcode.
+- [ ] `warm_reset_keeps_mapper_registers`: add an MMC1 part with a half-loaded shift register.
+
+### 4D - Still open
+
+- [ ] **MMC1A or MMC1B for iNES 1.0 mapper 1:** the wiki lists two games that need MMC1A behaviour (their `nescartdb`
+      profiles 3736 and 3458). Identify them (header CRC or name), then either give them mapper 155 in the loader or
+      keep documenting that such dumps must be tagged 155.
+- [ ] **4 KiB CHR mode:** the outer-bank, RAM-bank and SNROM RAM-disable bits are read from CHR register 0 only. A
+      board reads whichever register the PPU address selects at that instant. Software must write the same value to
+      both (wiki), so this matters only for software that does not.
+- [ ] **PRG RAM battery with 16 KiB (SOROM):** only the second RAM chip is battery-backed on hardware; this emulator
+      saves the first `save_size` bytes in bank order.
+- [ ] Mapper 105 (NES-EVENT, Nintendo World Championships 1990) and NES 2.0 submapper 6 (2ME, Famicom Network System):
+      not implemented; both go to Phase 17.
+- [ ] Wiki test ROM for the MMC1A fixed-bank difference (forum topic linked from the MMC1 page), and Tepples's
+      *Holy Mapperel* if available: run both, add them to `tests/rom-tests.tsv` if they report through `$6000`.
+
+### 4E - ROM verification (needs files that are not in the repo)
+
+- [ ] *Shinsenden*: take the "look" option, which used to crash with the lost reset.
+- [ ] *Bill & Ted's Excellent Adventure*: boots and plays (its reset is an `INC` on a `$FF` byte).
+- [ ] *Dr. Mario* (32 KiB, unbanked): plays a full game with music and menus.
+- [ ] One SNROM title with a battery save: save, quit, reload.
+- [ ] One SXROM or SOROM title with a battery save, plus *A Ressha de Ikou* (SZROM) if available.
+- [ ] One 512 KiB SUROM title: both 256 KiB halves reachable, no garbage at bank switches.
+- [ ] One split-screen or CHR-switching title for 4 KiB CHR mode glitches.
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+### 4F - Docs
+
+- [x] Module comment in `mmc1.rs` lists the board variants and the one simplification (4D).
+- [x] `mapper/mod.rs` table, `README.md` (mappers 1 and 155), `ROADMAP.md` and `BUGS.md` updated.
+
+**Done when:** 4C and 4D items are ticked or turned into BUG entries, and 4E is ticked.
 
 ## Phase 5 - MMC3 family (iNES 4, 118, 206)
 

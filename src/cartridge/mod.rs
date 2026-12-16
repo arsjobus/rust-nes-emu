@@ -114,6 +114,8 @@ impl Cartridge {
             vertical: header.vertical,
             chr_ram,
             chr_len: chr.len(),
+            prg_len: prg.len(),
+            prg_ram_len: header.prg_ram_size,
         })?;
 
         let four_screen = header.four_screen;
@@ -318,7 +320,7 @@ impl Cartridge {
     /// Second write of a read-modify-write instruction (the CPU has
     /// already sent the unmodified value as the first write).
     pub(crate) fn cpu_write_consecutive(&mut self, addr: u16, value: u8) {
-        if addr >= 0x8000 && self.mapper.ignores_consecutive_writes() {
+        if addr >= 0x8000 && self.mapper.ignores_consecutive_write(value) {
             return;
         }
         self.cpu_write(addr, value);

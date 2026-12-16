@@ -39,7 +39,8 @@ https://github.com/arsjobus/intentional-computing
 Games which have mappers as:
 
 - Mapper 0 (NROM)
-- Mapper 1 (MMC1)
+- Mapper 1 (MMC1B) - serial port with the consecutive-write rule, PRG/CHR modes, 512 KiB SUROM/SXROM,
+  banked PRG RAM (SOROM/SXROM/SZROM), unbanked 32 KiB boards, SNROM RAM disable, NES 2.0 submapper 7
 - Mapper 2 (UxROM)
 - Mapper 3 (CNROM)
 - Mapper 4 (MMC3)
@@ -62,6 +63,7 @@ Games which have mappers as:
 - Mapper 87 (Jaleco/Konami CHR latch)
 - Mapper 118 (TxSROM)
 - Mapper 140 [partial] (Jaleco JF-11/14)
+- Mapper 155 (MMC1A) - always-on PRG RAM and the `$E000` bit 4 fixed-bank behaviour
 - Mapper 180 (UxROM, fixed first bank)
 - Mapper 206 (DxROM/Namco 108)
 

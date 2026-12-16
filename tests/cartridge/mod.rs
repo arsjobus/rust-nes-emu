@@ -1369,3 +1369,336 @@ fn fme7_ports_decode_the_whole_8k_and_the_command_is_four_bits() {
     cart.cpu_write(0xe000, 0x00);
     assert_eq!(cart.cpu_read(0x8000), 2);
 }
+
+// ---- MMC1 (Phase 4 of roadmap-mappers.md) -------------------------------
+
+/// A NES 2.0 MMC1 image: every 16 KiB PRG bank holds its own number, every
+/// 8 KiB CHR unit its own number. `ram` is the raw header byte 10 (low nibble
+/// volatile, high nibble battery PRG RAM, each `64 << n` bytes).
+fn mmc1_nes2(
+    mapper: u16,
+    submapper: u8,
+    prg_units: u8,
+    chr_units: u8,
+    ram: u8,
+    flags6: u8,
+) -> Vec<u8> {
+    let mut data = vec![0u8; 16];
+    data[0..4].copy_from_slice(b"NES\x1a");
+    data[4] = prg_units;
+    data[5] = chr_units;
+    data[6] = ((mapper as u8 & 0x0f) << 4) | flags6;
+    data[7] = (mapper as u8 & 0xf0) | 0x08;
+    data[8] = (submapper << 4) | ((mapper >> 8) as u8 & 0x0f);
+    data[10] = ram;
+    for bank in 0..prg_units {
+        data.extend(std::iter::repeat_n(bank, 0x4000));
+    }
+    for unit in 0..chr_units {
+        data.extend(std::iter::repeat_n(unit, 0x2000));
+    }
+    data
+}
+
+#[test]
+fn mmc1_reset_write_on_a_consecutive_cycle_is_not_ignored() {
+    // Shinsenden resets the mapper with RRA abs,X: the first write is the old
+    // value, the second one has bit 7 set. Only the data bit is ignored.
+    let mut cart = make_cart(1, 8, 1, true);
+    mmc1_write_register(&mut cart, 0x8000, 0x08); // PRG mode 2: first bank fixed
+    assert_eq!(cart.cpu_read(0xc000), 0);
+    cart.cpu_write(0x8000, 0x01); // a half-loaded shift register
+    cart.cpu_write_consecutive(0x8000, 0x80);
+    assert_eq!(cart.cpu_read(0x8000), 0, "mode 3 again: switchable bank 0");
+    assert_eq!(
+        cart.cpu_read(0xc000),
+        7,
+        "reset forces the last bank at $C000"
+    );
+
+    // ...and the shift register really is empty afterwards.
+    mmc1_write_register(&mut cart, 0xe000, 5);
+    assert_eq!(cart.cpu_read(0x8000), 5);
+}
+
+#[test]
+fn mmc1_reset_leaves_chr_mode_and_mirroring_alone() {
+    let mut cart = make_cart(1, 8, 4, false);
+    mmc1_write_register(&mut cart, 0x8000, 0x10); // 4 KiB CHR, one-screen lower, PRG mode 0
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+    cart.cpu_write(0xe000, 0x80);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+    mmc1_write_register(&mut cart, 0xa000, 2);
+    mmc1_write_register(&mut cart, 0xc000, 4);
+    assert_eq!(
+        (cart.chr_read(0x0000), cart.chr_read(0x1000)),
+        (1, 2),
+        "still 4 KiB mode"
+    );
+}
+
+#[test]
+fn mmc1_address_bits_14_and_13_pick_the_register_on_the_fifth_write_only() {
+    let mut cart = make_cart(1, 8, 4, false);
+    // The first four writes can go anywhere; only the fifth decides.
+    for (addr, bit) in [
+        (0x8123u16, 0u8),
+        (0xfffe, 1),
+        (0xa000, 0),
+        (0xc5aa, 1),
+        (0xe000, 0),
+    ] {
+        cart.cpu_write(addr, bit);
+    }
+    // Value %01010 = 10 went to the register of the fifth write ($E000: PRG).
+    assert_eq!(cart.cpu_read(0x8000), 2, "bank 10 wraps on 8 banks");
+}
+
+#[test]
+fn mmc1_prg_modes_follow_the_wiki_table() {
+    let mut cart = make_cart(1, 16, 0, false); // 256 KiB
+    mmc1_write_register(&mut cart, 0xe000, 5);
+    for (control, lo, hi) in [(0x00u8, 4, 5), (0x04, 4, 5), (0x08, 0, 5), (0x0c, 5, 15)] {
+        mmc1_write_register(&mut cart, 0x8000, control);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.cpu_read(0xc000)),
+            (lo, hi),
+            "control {control:#x}"
+        );
+    }
+}
+
+#[test]
+fn mmc1_32k_boards_are_unbanked() {
+    // SEROM / SHROM / SH1ROM (Dr. Mario): PRG A14 is wired to the CPU, so the
+    // PRG register is not connected and neither is the PRG mode.
+    let mut cart = make_cart(1, 2, 1, false);
+    for control in [0x00u8, 0x04, 0x08, 0x0c] {
+        mmc1_write_register(&mut cart, 0x8000, control);
+        for bank in [0u8, 1, 2, 3, 15] {
+            mmc1_write_register(&mut cart, 0xe000, bank);
+            assert_eq!(cart.cpu_read(0x8000), 0, "control {control:#x} bank {bank}");
+            assert_eq!(cart.cpu_read(0xc000), 1, "control {control:#x} bank {bank}");
+        }
+    }
+}
+
+#[test]
+fn mmc1b_disables_prg_ram_with_bit_4_and_mmc1a_does_not() {
+    let mut b = make_cart(1, 8, 1, false);
+    let mut a = make_cart(155, 8, 1, false);
+    for cart in [&mut a, &mut b] {
+        cart.cpu_write(0x6000, 0x11);
+        mmc1_write_register(cart, 0xe000, 0x10);
+        cart.cpu_write(0x6000, 0x22);
+    }
+    // MMC1B: disabled, reads float and the write was lost.
+    assert_eq!(b.cpu_read_driven(0x6000), None);
+    mmc1_write_register(&mut b, 0xe000, 0);
+    assert_eq!(b.cpu_read(0x6000), 0x11);
+    // MMC1A: the RAM stays enabled and took the write (two games rely on this).
+    assert_eq!(a.cpu_read_driven(0x6000), Some(0x22));
+}
+
+#[test]
+fn mmc1a_fixed_bank_leaves_a17_to_the_register_when_bit_4_is_set() {
+    // 256 KiB, MMC1A, PRG mode 3 ($C000 fixed to the last bank).
+    let mut a = make_cart(155, 16, 0, false);
+    assert_eq!(a.cpu_read(0xc000), 15);
+    mmc1_write_register(&mut a, 0xe000, 0x10); // R=1, bank 0: A17 = bit 3 = 0
+    assert_eq!(a.cpu_read(0xc000), 7);
+    assert_eq!(a.cpu_read(0x8000), 0);
+    mmc1_write_register(&mut a, 0xe000, 0x18); // R=1, bit 3 set: A17 = 1
+    assert_eq!(a.cpu_read(0xc000), 15);
+    assert_eq!(a.cpu_read(0x8000), 8);
+    // Mode 2 fixes the first bank at $8000 the same way.
+    mmc1_write_register(&mut a, 0x8000, 0x08);
+    assert_eq!(a.cpu_read(0x8000), 8);
+    mmc1_write_register(&mut a, 0xe000, 0x10);
+    assert_eq!(a.cpu_read(0x8000), 0);
+
+    // MMC1B ignores the bit for ROM banking: the fixed bank always forces A17.
+    let mut b = make_cart(1, 16, 0, false);
+    mmc1_write_register(&mut b, 0xe000, 0x08);
+    assert_eq!(b.cpu_read(0xc000), 15);
+    mmc1_write_register(&mut b, 0x8000, 0x08);
+    assert_eq!(b.cpu_read(0x8000), 0);
+}
+
+#[test]
+fn mmc1_sxrom_banks_32k_of_prg_ram_with_chr_bits_2_and_3() {
+    // 512 KiB PRG, 8 KiB CHR RAM, 32 KiB battery RAM (header byte 10 = 9 << 4).
+    let mut cart = load_image(&mmc1_nes2(1, 0, 32, 0, 0x90, 0x02)).unwrap();
+    for bank in 0..4u8 {
+        mmc1_write_register(&mut cart, 0xa000, bank << 2);
+        cart.cpu_write(0x6000, 0x10 + bank);
+        cart.cpu_write(0x7fff, 0x20 + bank);
+    }
+    for bank in 0..4u8 {
+        mmc1_write_register(&mut cart, 0xa000, bank << 2);
+        assert_eq!(cart.cpu_read(0x6000), 0x10 + bank);
+        assert_eq!(cart.cpu_read(0x7fff), 0x20 + bank);
+        assert_eq!(
+            cart.prg_ram[bank as usize * 0x2000],
+            0x10 + bank,
+            "flat layout for .sav files"
+        );
+    }
+    // The RAM bits do not touch PRG ROM (only bit 4 does) or CHR RAM banking.
+    assert_eq!(cart.cpu_read(0x8000), 0);
+    mmc1_write_register(&mut cart, 0xa000, 0x10 | 0x0c);
+    assert_eq!(cart.cpu_read(0x8000), 16, "outer PRG bank");
+    assert_eq!(
+        cart.cpu_read_driven(0x6000),
+        Some(0x13),
+        "bit 4 is not a RAM disable on SUROM/SXROM"
+    );
+}
+
+#[test]
+fn mmc1_sorom_banks_16k_of_prg_ram_with_chr_bit_3() {
+    // 8 KiB volatile + 8 KiB battery (header byte 10 = 0x77).
+    let mut cart = load_image(&mmc1_nes2(1, 0, 16, 0, 0x77, 0x02)).unwrap();
+    for bank in 0..2u8 {
+        mmc1_write_register(&mut cart, 0xa000, bank << 3);
+        cart.cpu_write(0x6000, 0x40 + bank);
+    }
+    for bank in 0..2u8 {
+        mmc1_write_register(&mut cart, 0xa000, bank << 3);
+        assert_eq!(cart.cpu_read(0x6000), 0x40 + bank);
+    }
+    // Bit 2 is not connected to the RAM on SOROM.
+    mmc1_write_register(&mut cart, 0xa000, 0x04);
+    assert_eq!(cart.cpu_read(0x6000), 0x40);
+}
+
+#[test]
+fn mmc1_szrom_banks_16k_of_prg_ram_with_chr_bit_4_and_keeps_64k_of_chr() {
+    // 64 KiB CHR ROM (8 units of 8 KiB), 16 KiB PRG RAM.
+    let mut cart = load_image(&mmc1_nes2(1, 0, 16, 8, 0x77, 0x02)).unwrap();
+    mmc1_write_register(&mut cart, 0xa000, 0x00);
+    cart.cpu_write(0x6000, 0x51);
+    mmc1_write_register(&mut cart, 0xa000, 0x10);
+    cart.cpu_write(0x6000, 0x52);
+    assert_eq!(cart.cpu_read(0x6000), 0x52);
+    mmc1_write_register(&mut cart, 0xa000, 0x00);
+    assert_eq!(cart.cpu_read(0x6000), 0x51);
+    // 4 KiB CHR bank 4 is 8 KiB unit 2, and the RAM bit does not touch it.
+    mmc1_write_register(&mut cart, 0xa000, 0x04);
+    assert_eq!(cart.chr_read(0x0000), 2);
+    mmc1_write_register(&mut cart, 0xa000, 0x14);
+    assert_eq!(
+        cart.chr_read(0x0000),
+        2,
+        "bit 4 is the RAM bank, CHR wraps on 64 KiB"
+    );
+}
+
+#[test]
+fn mmc1_with_8k_prg_ram_ignores_chr_bits_2_and_3_for_ram() {
+    // An iNES 1.0 image has 8 KiB; garbage in the unused CHR bits must not
+    // move the save data away.
+    let mut cart = make_cart(1, 16, 0, false);
+    cart.cpu_write(0x6000, 0x77);
+    for chr in [0x04u8, 0x08, 0x0c] {
+        mmc1_write_register(&mut cart, 0xa000, chr);
+        assert_eq!(cart.cpu_read(0x6000), 0x77, "chr bank 0 = {chr:#x}");
+    }
+}
+
+#[test]
+fn mmc1_snrom_chr_bit_4_write_protects_and_hides_prg_ram() {
+    // SNROM: 256 KiB PRG, 8 KiB CHR RAM, 8 KiB PRG RAM.
+    let mut cart = make_cart(1, 16, 0, false);
+    cart.cpu_write(0x6000, 0x33);
+    mmc1_write_register(&mut cart, 0xa000, 0x10);
+    cart.cpu_write(0x6000, 0x44);
+    assert_eq!(cart.cpu_read_driven(0x6000), None);
+    mmc1_write_register(&mut cart, 0xa000, 0x00);
+    assert_eq!(cart.cpu_read(0x6000), 0x33);
+
+    // SKROM (128 KiB CHR ROM): bit 4 is a CHR bank bit and must not disable RAM.
+    let mut skrom = make_cart(1, 16, 16, false);
+    skrom.cpu_write(0x6000, 0x33);
+    mmc1_write_register(&mut skrom, 0xa000, 0x10);
+    assert_eq!(skrom.cpu_read_driven(0x6000), Some(0x33));
+
+    // SUROM (512 KiB): bit 4 is the outer PRG bank.
+    let mut surom = make_cart(1, 32, 0, false);
+    surom.cpu_write(0x6000, 0x33);
+    mmc1_write_register(&mut surom, 0xa000, 0x10);
+    assert_eq!(surom.cpu_read_driven(0x6000), Some(0x33));
+}
+
+#[test]
+fn mmc1_outer_prg_bank_applies_to_every_prg_mode_and_the_fixed_bank() {
+    let mut cart = make_cart(1, 32, 0, false); // 512 KiB
+    mmc1_write_register(&mut cart, 0xa000, 0x10);
+    mmc1_write_register(&mut cart, 0xe000, 2);
+    for (control, lo, hi) in [(0x00u8, 18, 19), (0x08, 16, 18), (0x0c, 18, 31)] {
+        mmc1_write_register(&mut cart, 0x8000, control);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.cpu_read(0xc000)),
+            (lo, hi),
+            "control {control:#x}"
+        );
+    }
+    mmc1_write_register(&mut cart, 0xa000, 0x00);
+    mmc1_write_register(&mut cart, 0x8000, 0x08);
+    assert_eq!(cart.cpu_read(0x8000), 0);
+    mmc1_write_register(&mut cart, 0x8000, 0x0c);
+    assert_eq!(cart.cpu_read(0xc000), 15);
+}
+
+#[test]
+fn mmc1_chr_ram_8k_ignores_the_high_bank_bits() {
+    let mut cart = make_cart(1, 16, 0, false);
+    // 4 KiB mode, bank 0x1d at $0000 is bank 1 of the two available.
+    mmc1_write_register(&mut cart, 0x8000, 0x1c);
+    mmc1_write_register(&mut cart, 0xa000, 0x1d);
+    mmc1_write_register(&mut cart, 0xc000, 0x00);
+    cart.chr_write(0x0000, 0xaa);
+    mmc1_write_register(&mut cart, 0xa000, 0x01);
+    assert_eq!(cart.chr_read(0x0000), 0xaa, "same physical 4 KiB bank");
+    mmc1_write_register(&mut cart, 0xa000, 0x00);
+    assert_ne!(cart.chr_read(0x0000), 0xaa);
+}
+
+#[test]
+fn mmc1_submapper_7_keeps_the_header_mirroring() {
+    let mut cart = load_image(&mmc1_nes2(1, 7, 8, 1, 0, 0x01)).unwrap(); // vertical
+    assert_eq!(cart.mirroring, super::Mirroring::Vertical);
+    mmc1_write_register(&mut cart, 0x8000, 0x0c);
+    assert_eq!(cart.mirroring, super::Mirroring::Vertical);
+    mmc1_write_register(&mut cart, 0x8000, 0x0f);
+    assert_eq!(cart.mirroring, super::Mirroring::Vertical);
+
+    // Submapper 0 still switches.
+    let mut cart = load_image(&mmc1_nes2(1, 0, 8, 1, 0, 0x01)).unwrap();
+    mmc1_write_register(&mut cart, 0x8000, 0x0f);
+    assert_eq!(cart.mirroring, super::Mirroring::Horizontal);
+}
+
+#[test]
+fn mmc1_power_up_state_is_prg_mode_3_bank_0() {
+    for mapper in [1u8, 155] {
+        let cart = make_cart(mapper, 8, 1, false);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.cpu_read(0xc000)),
+            (0, 7),
+            "mapper {mapper}"
+        );
+    }
+}
+
+#[test]
+fn mmc1_ram_size_comes_from_the_header_for_ines_and_nes2() {
+    // iNES 1.0: byte 8 counts 8 KiB units; a 32 KiB SXROM image banks.
+    let mut data = raw_ines(32, 0, 0x12, 0);
+    data[8] = 4;
+    let mut cart = load_image(&data).unwrap();
+    mmc1_write_register(&mut cart, 0xa000, 0x00);
+    cart.cpu_write(0x6000, 1);
+    mmc1_write_register(&mut cart, 0xa000, 0x08);
+    assert_eq!(cart.cpu_read(0x6000), 0, "second 8 KiB bank is separate");
+}

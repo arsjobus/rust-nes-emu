@@ -395,3 +395,46 @@ fn jaleco_registers_in_the_6000_window_reach_the_mapper_through_the_bus() {
     nes.bus.write(0x8000, 0x10);
     assert_eq!(nes.bus.read(0x8000), 4, "no register at $8000");
 }
+
+fn mmc1_prg_mode_2_nes() -> Nes {
+    // PRG mode 2: first bank fixed at $8000, bank 3 switchable at $C000.
+    let mut nes = Nes::new(make_cart(1, 8, 1, false));
+    for (addr, value) in [(0x8000u16, 0x08u8), (0xe000, 0x03)] {
+        for bit in 0..5 {
+            nes.bus.write(addr, (value >> bit) & 1);
+        }
+    }
+    assert_eq!((nes.bus.read(0x8000), nes.bus.read(0xc000)), (0, 3));
+    nes
+}
+
+/// Read-modify-write instructions reach the cartridge as two writes on
+/// consecutive cycles (`Bus::write_rmw`): the old value, then the new one.
+/// The MMC1 drops the data bit of the second but never its bit 7 reset
+/// (*Shinsenden* resets with `RRA abs,X`).
+#[test]
+fn mmc1_rmw_second_write_keeps_its_reset_through_the_bus() {
+    let mut nes = mmc1_prg_mode_2_nes();
+    // The old value at $8000 is ROM bank 0 ($00): a harmless first bit. The
+    // new value has bit 7 set and must still reset the port into mode 3.
+    nes.bus.write_rmw(0x8000, 0x80);
+    assert_eq!(nes.bus.read(0xc000), 7, "the reset reached the mapper");
+    assert_eq!(
+        nes.bus.read(0x8000),
+        3,
+        "mode 3 switches $8000, bank 3 is still selected"
+    );
+}
+
+#[test]
+fn mmc1_rmw_second_write_data_bit_is_dropped_through_the_bus() {
+    let mut nes = Nes::new(make_cart(1, 8, 1, false));
+    // $E000 holds bank 7 ($07, bit 0 set), so the write-back shifts in a 1.
+    // The new value $01 must not be shifted as well.
+    nes.bus.write_rmw(0xe000, 0x01);
+    // Four more writes complete the five-bit value %00101 = 5.
+    for bit in [0u8, 1, 0, 0] {
+        nes.bus.write(0xe000, bit);
+    }
+    assert_eq!(nes.bus.read(0x8000), 5);
+}

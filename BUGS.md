@@ -252,3 +252,48 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 - **Fix:** until a game writes `$80` or `$81` the `$C000` half is the image's real last bank; afterwards bank numbers
   wrap on the next power of two (address lines) and a bank past the end of the image reads `$FF` (blank flash).
   Test: `action53_odd_sized_image_boots_from_its_real_last_bank`.
+
+### BUG-037: MMC1 dropped the bit 7 reset on the second cycle of a read-modify-write
+
+- **Cause:** `Cartridge::cpu_write_consecutive` discarded the whole second write of a read-modify-write instruction for
+  any board that asked for it. The MMC1 only ignores the *data bit* of a consecutive-cycle write; the reset (bit 7) is
+  never ignored. *Shinsenden* resets the port with `RRA abs,X`, whose second write has bit 7 set, and the wiki records
+  that it crashes after the "look" option when that reset is lost.
+- **Fix:** the hook is now `Mapper::ignores_consecutive_write(value)`; the MMC1 returns `value & 0x80 == 0`. The write
+  still goes through the normal register path, so the reset behaves exactly like a reset on any other cycle.
+  Tests: `mmc1_reset_write_on_a_consecutive_cycle_is_not_ignored`, `mmc1_rmw_second_write_keeps_its_reset_through_the_bus`,
+  and the existing `mmc1_ignores_the_second_write_of_a_read_modify_write` plus
+  `mmc1_rmw_second_write_data_bit_is_dropped_through_the_bus` guard the part that must stay ignored.
+
+### BUG-038: MMC1 had no PRG RAM banking (SOROM, SXROM, SZROM)
+
+- **Cause:** `$6000-$7FFF` always mapped the first 8 KiB of PRG RAM. Boards with 16 or 32 KiB select the 8 KiB bank with
+  CHR register bits that the mapper never looked at, so every bank aliased bank 0.
+- **Fix:** `Mmc1Mapper::cpu_ram_index` selects the bank from CHR bank 0: SXROM (32 KiB) bits 3-2, SOROM (16 KiB, 8 KiB
+  CHR) bit 3, SZROM (16 KiB, more CHR) bit 4. Whether a board banks is decided by the PRG RAM size in the header
+  (`RomHeader::prg_ram_size`: NES 2.0 volatile plus battery, iNES 1.0 byte 8), so an 8 KiB image never moves its RAM when
+  a game scribbles in the unused CHR bits. The flat layout (bank n at `n * 8 KiB`) is the `.sav` layout.
+  Tests: `mmc1_sxrom_banks_32k_of_prg_ram_with_chr_bits_2_and_3`, `mmc1_sorom_banks_16k_of_prg_ram_with_chr_bit_3`,
+  `mmc1_szrom_banks_16k_of_prg_ram_with_chr_bit_4_and_keeps_64k_of_chr`, `mmc1_with_8k_prg_ram_ignores_chr_bits_2_and_3_for_ram`,
+  `mmc1_ram_size_comes_from_the_header_for_ines_and_nes2`.
+- **Limit:** an iNES 1.0 image of a banked-RAM board whose header says 8 KiB cannot be told from SNROM and keeps one bank.
+
+### BUG-039: MMC1 banked the PRG ROM of 32 KiB boards (SEROM, SHROM, SH1ROM)
+
+- **Cause:** these boards wire PRG A14 to the CPU, so `$E000` and the PRG mode have no effect and the 32 KiB are unbanked.
+  The mapper applied the registers anyway: on a 32 KiB image, writing PRG bank 1 (or any odd number) mapped the second
+  16 KiB at `$8000`, and PRG mode 2 or the 32 KiB modes moved halves around, so code and vectors seen by the game changed.
+- **Fix:** a PRG image of 32 KiB or less is read directly. Test: `mmc1_32k_boards_are_unbanked`.
+
+### BUG-040: MMC1A, SNROM RAM disable and KS-7058 mirroring were not modelled
+
+- **Cause:** only the MMC1B behaviour existed, and the SNROM `E` bit (CHR bank 0 bit 4 also disables PRG RAM) and
+  NES 2.0 submapper 7 (hard-wired nametable arrangement) were missing.
+- **Fix:** mapper 155 is the MMC1A: PRG RAM is always enabled and, with `$E000` bit 4 set, the fixed bank forces only
+  A16-A14 so bit 3 drives A17. SNROM (PRG at most 256 KiB, CHR at most 8 KiB, PRG RAM at most 8 KiB) hides PRG RAM while
+  CHR bank 0 bit 4 is set; SKROM and SUROM are not affected because bit 4 means something else there. Submapper 7 keeps
+  the header mirroring.
+  Tests: `mmc1b_disables_prg_ram_with_bit_4_and_mmc1a_does_not`, `mmc1a_fixed_bank_leaves_a17_to_the_register_when_bit_4_is_set`,
+  `mmc1_snrom_chr_bit_4_write_protects_and_hides_prg_ram`, `mmc1_submapper_7_keeps_the_header_mirroring`.
+- **Limit:** mapper 1 stays an MMC1B. The wiki names two games that need MMC1A behaviour (they write `$10-$1F` to the PRG
+  register and expect `$6000` writes to succeed); until they are identified, such images need mapper 155 in the header.

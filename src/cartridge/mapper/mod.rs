@@ -6,7 +6,7 @@
 //! | module            | iNES mapper(s)                          |
 //! |-------------------|------------------------------------------|
 //! | `nrom`            | 0                                        |
-//! | `mmc1`            | 1 (SxROM, including 512 KiB SUROM)       |
+//! | `mmc1`            | 1, 155 (SxROM, MMC1A, 512 KiB SUROM)     |
 //! | `uxrom`           | 2, 180                                   |
 //! | `cnrom`           | 3                                        |
 //! | `mmc3`            | 4, 118 (TxSROM), 206 (Namco 108)         |
@@ -108,6 +108,7 @@ pub const SUPPORTED: &[(u16, &str)] = &[
     (87, "Jaleco / Konami 87"),
     (118, "TxSROM"),
     (140, "Jaleco JF-11 / JF-14"),
+    (155, "MMC1A"),
     (180, "UxROM (fixed first bank)"),
     (206, "Namco 108"),
 ];
@@ -126,6 +127,11 @@ pub struct BoardInfo {
     pub chr_ram: bool,
     /// Size in bytes of the CHR memory (ROM or RAM).
     pub chr_len: usize,
+    /// Size in bytes of the PRG ROM.
+    pub prg_len: usize,
+    /// PRG RAM the header declares (volatile plus battery), in bytes; 0 when
+    /// a NES 2.0 header says there is none.
+    pub prg_ram_len: usize,
 }
 
 /// Size in bytes of the CHR RAM given to a cartridge without CHR ROM
@@ -143,7 +149,8 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
     let vertical = info.vertical;
     let built: (MapperKind, Box<dyn Mapper>) = match info.mapper {
         0 => (MapperKind::Nrom, Box::new(NromMapper::new())),
-        1 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(vertical))),
+        1 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(info, false))),
+        155 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(info, true))),
         2 => (MapperKind::Uxrom, Box::new(UxromMapper::new())),
         3 => (MapperKind::Cnrom, Box::new(CnromMapper::new())),
         4 => (MapperKind::Mmc3, Box::new(Mmc3Mapper::new(vertical))),
@@ -277,8 +284,9 @@ pub trait Mapper {
 
     /// MMC1 ignores a write that follows another write on the very
     /// next CPU cycle, which is what the second write of a
-    /// read-modify-write instruction is.
-    fn ignores_consecutive_writes(&self) -> bool {
+    /// read-modify-write instruction is. Only the data bit is ignored:
+    /// the bit 7 reset is never dropped, so the board sees `value`.
+    fn ignores_consecutive_write(&self, _value: u8) -> bool {
         false
     }
 
