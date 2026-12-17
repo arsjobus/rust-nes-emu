@@ -23,10 +23,13 @@ Open issues found by the community ROM regression suite. Re-run `./scripts/run_r
 - **Note:** the ppuio variant moved from `0x03` to `0x05` after the open-bus changes, so it may be partly fixed or may have regressed; not investigated.
 - **Cause:** Not investigated beyond the status codes. Likely related to what the CPU fetches from `$2000-$401F` as opcodes/operands (open bus, `$4015` side effects).
 
-### OPEN-004: MMC3 scanline timing (`mmc3_test/4-scanline_timing`, `mmc3_test_2/4-scanline_timing`)
+### OPEN-004: MMC3 revision behaviour in the ROM suite (`mmc3_test/6-MMC6`, `mmc3_irq_tests/5`)
 
-- **ROM output:** status `0x02`.
-- **Cause:** The renderer is scanline-based, so A12 edges are not produced on the exact dots of sprite/background fetches. `6-MMC6` and `6-MMC3_alt` fail by design: `5-MMC3` and `6-MMC3_alt` are mutually exclusive revisions, and this emulator implements the MMC3 behaviour. The same split shows in `mmc3_irq_tests`: 1-4 and 6 pass, `5.MMC3_rev_A` fails with `#3` (rev A vs rev B IRQ behaviour), while the older `4.Scanline_timing` passes.
+- **Status:** the scanline timing ROMs now pass (BUG-041). `5-MMC3` and `6-MMC3_alt` are mutually exclusive revisions:
+  header NES 2.0 submapper 0 gives the first, submapper 4 the second (BUG-042). The collection's ROMs have iNES 1.0
+  headers, so `6-MMC3_alt`/`6-MMC6` only pass when the header is patched to submapper 4 (see `roadmap-mappers.md`,
+  phase 5); they are not in the manifest. Blargg's pathological `$C001` double-write case is not modelled.
+- **Not checkable here:** `mmc3_irq_tests` report on screen only; their result needs a frame dump.
 
 ### OPEN-005: Reset is not reachable from the application
 
@@ -297,3 +300,51 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
   `mmc1_snrom_chr_bit_4_write_protects_and_hides_prg_ram`, `mmc1_submapper_7_keeps_the_header_mirroring`.
 - **Limit:** mapper 1 stays an MMC1B. The wiki names two games that need MMC1A behaviour (they write `$10-$1F` to the PRG
   register and expect `$6000` writes to succeed); until they are identified, such images need mapper 155 in the header.
+
+### BUG-041: the MMC3 IRQ was polled after the whole instruction (`mmc3_test/4-scanline_timing`, `mmc3_test_2/4-scanline_timing`)
+
+- **ROM output (before):** status `0x02`, "Failed #2": the IRQ arrived a CPU cycle early or late for every `$2000` mode.
+- **Cause:** the CPU sampled the cartridge line after the instruction's last cycle, while the APU and NMI paths poll
+  one cycle earlier. An edge raised in the last cycle was taken one instruction too early.
+- **Fix:** `Ppu::mapper_irq_raised_at` records the dot of the A12 clock that raised the line, and
+  `Nes::run_frame` takes the IRQ only if that edge is at least one dot (`MAPPER_IRQ_POLL_LEAD`) before the poll dot.
+  Offsets 0 and 2 both fail the ROM, 1 passes all twelve sub-tests. Boards that raise IRQs another way (FME-7, MMC5)
+  keep the old sampling (timestamp 0). Both ROMs are in `tests/rom-tests.tsv`.
+
+### BUG-042: no alternate (MMC3A / NEC) IRQ behaviour
+
+- **Cause:** only the "new" behaviour existed: a latch of 0 interrupted on every clock, which breaks games and ROMs
+  written for the old chip (`6-MMC3_alt`: "IRQ shouldn't be set when reloading to 0 due to counter naturally reaching 0").
+- **Fix:** NES 2.0 mapper 4 submapper 4 (and 1, the MMC6) use the alternate rule: an IRQ only when the counter changes
+  to zero, or when a `$C001` reload brings it to zero. Tests: `mmc3_normal_irq_fires_on_every_clock_when_the_latch_is_zero`,
+  `mmc3_alternate_irq_fires_once_when_the_latch_is_zero`,
+  `mmc3_alternate_irq_fires_when_a_c001_reload_brings_the_counter_to_zero`,
+  `mmc3_alternate_irq_still_counts_down_and_honours_enable`. ROM: `6-MMC3_alt` and `6-MMC6` pass with the header
+  patched to submapper 4.
+
+### BUG-043: MMC3 write protect broke MMC6 games; no MMC6; PRG RAM presence ignored
+
+- **Cause:** `$A001` bit 6 was honoured as the MMC3 write protect. *StarTropics* (iNES 1.0 mapper 4) writes the MMC6
+  value to it, so its save RAM was write-protected. There was no MMC6 at all and a NES 2.0 header that says "no PRG RAM"
+  (*Low G Man*, which relies on open bus there) still got RAM.
+- **Fix:** bit 6 is ignored on the plain MMC3 (the wiki's recommendation; bit 7 still disables and floats the bus).
+  Submapper 1 is a real MMC6: 1 KiB at `$7000-$7FFF` mirrored, `$8000` bit 5 enable, per-half read/write bits in
+  `$A001`, an unreadable half reads 0 while the other is readable, neither readable floats the bus, `$6000-$6FFF` floats.
+  Mapper 4/118/119/206 with a NES 2.0 PRG RAM size of 0 leave `$6000-$7FFF` floating. Tests:
+  `mmc3_prg_ram_is_usable_at_power_on`, `mmc6_prg_ram_is_one_kib_gated_by_8000_bit_5_and_a001`,
+  `mmc3_without_a_declared_prg_ram_leaves_the_window_floating`.
+- **Limit:** not run against *StarTropics* (no ROM here).
+
+### BUG-044: 8x16 sprites were treated as "sprite table always high" for the MMC3 clock; mapper 119 missing
+
+- **Cause:** with 8x16 sprites each sprite picks its table from tile bit 0 and unused slots fetch tile `$FF`, so A12
+  can rise up to four times a line or not at all. The PPU modelled one rise at dot 261, and none at all with the
+  background at `$1000` (the IRQ would never fire in that configuration).
+- **Fix:** `Ppu::a12_events_8x16` replays the eight sprite-slot fetches (`sprite_slot_a12_8x16`); the existing
+  three-dot filter decides which rises clock. 8x8 sprites keep the three-event model. Tests in `tests/ppu/mod.rs`
+  (`mmc3_counts_8x16_lines_...`, `mmc3_can_count_four_times_...`, `mmc3_8x16_with_the_background_at_1000_...`).
+- **Also:** mapper 119 (TQROM, *High Speed*, *Pin-Bot*): CHR bank bit 6 selects the board's 8 KiB CHR RAM
+  (`tqrom_chr_bank_bit_6_selects_the_board_chr_ram`).
+- **Not modelled on purpose:** the *Wario's Woods* flicker (an extra clock on the pre-render line on every other frame,
+  caused by the M2 filter phase) and the MC-ACC chip (falling-edge clock with a /8 prescaler).
+

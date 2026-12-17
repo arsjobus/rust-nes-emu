@@ -36,6 +36,12 @@ mmc3_test_1_clocking	test-roms/mmc3_test/1-clocking.nes	2500
 mmc3_test_2_details	test-roms/mmc3_test/2-details.nes	2500
 mmc3_test_3_a12_clocking	test-roms/mmc3_test/3-A12_clocking.nes	2500
 mmc3_test_5_mmc3	test-roms/mmc3_test/5-MMC3.nes	2500
+mmc3_test_4_scanline_timing	test-roms/mmc3_test/4-scanline_timing.nes	2500
+mmc3_test_v2_1_clocking	test-roms/mmc3_test_2/rom_singles/1-clocking.nes	2500
+mmc3_test_v2_2_details	test-roms/mmc3_test_2/rom_singles/2-details.nes	2500
+mmc3_test_v2_3_a12_clocking	test-roms/mmc3_test_2/rom_singles/3-A12_clocking.nes	2500
+mmc3_test_v2_4_scanline_timing	test-roms/mmc3_test_2/rom_singles/4-scanline_timing.nes	2500
+mmc3_test_v2_5_mmc3	test-roms/mmc3_test_2/rom_singles/5-MMC3.nes	2500
 oam_read	test-roms/oam_read/oam_read.nes	2500
 oam_stress	test-roms/oam_stress/oam_stress.nes	2500
 ppu_open_bus	test-roms/ppu_open_bus/ppu_open_bus.nes	2500

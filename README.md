@@ -43,7 +43,8 @@ Games which have mappers as:
   banked PRG RAM (SOROM/SXROM/SZROM), unbanked 32 KiB boards, SNROM RAM disable, NES 2.0 submapper 7
 - Mapper 2 (UxROM)
 - Mapper 3 (CNROM)
-- Mapper 4 (MMC3)
+- Mapper 4 (MMC3) - scanline IRQ clocked by A12 (8x8 and 8x16 sprites), NES 2.0 submapper 4 (MMC3A) for the
+  alternate IRQ, submapper 1 (MMC6, 1 KiB PRG RAM); `$A001` write protect is ignored on the plain MMC3
 - Mapper 5 (MMC5) - PRG/CHR banking, ExRAM and fill nametables, extended attributes,
   vertical split, scanline IRQs, multiplier, PRG RAM protection, and expansion audio
   (scanline features follow the emulator's scanline-level PPU timing)
@@ -62,6 +63,7 @@ Games which have mappers as:
 - Mapper 79 (NINA-03/06)
 - Mapper 87 (Jaleco/Konami CHR latch)
 - Mapper 118 (TxSROM)
+- Mapper 119 (TQROM) - CHR ROM and CHR RAM mixed by CHR bank bit 6
 - Mapper 140 [partial] (Jaleco JF-11/14)
 - Mapper 155 (MMC1A) - always-on PRG RAM and the `$E000` bit 4 fixed-bank behaviour
 - Mapper 180 (UxROM, fixed first bank)

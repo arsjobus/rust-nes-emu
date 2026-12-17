@@ -17,3 +17,17 @@ Run the automated subset with:
 Pass an optional substring to select test names, such as `./scripts/run_rom_tests.sh ppu_` or `./scripts/run_rom_tests.sh instr_`. The list and frame limits are in `tests/rom-tests.tsv`. The automated subset currently uses ROMs that report completion through the common `$6000` status signature. CPU instruction suites that need trace comparison, branch timing ROMs that report results by screen/beeps, and ROMs needing interactive menu selection require other harness modes and are not in this list yet.
 
 These are third-party homebrew test ROMs. Their source, authorship, and any individual distribution terms remain with their respective authors; consult each ROM’s included documentation before redistributing the binaries.
+
+## MMC3 revision ROMs
+
+`mmc3_test/6-MMC6.nes` and `mmc3_test_2/rom_singles/6-MMC3_alt.nes` test the *alternate* MMC3 IRQ and are not in the manifest, because their iNES 1.0 header means the normal chip. To run them, copy the ROM and make it a NES 2.0 image with submapper 4 and 8 KiB of PRG RAM (the harness reads results at `$6000`):
+
+```python
+d = bytearray(open("6-MMC3_alt.nes", "rb").read())
+d[7] = (d[7] & 0xF0) | 0x08   # NES 2.0
+d[8] = 4 << 4                 # submapper 4
+d[10] = 0x07                  # 8 KiB PRG RAM
+open("/tmp/alt.nes", "wb").write(d)
+```
+
+then `ROM=/tmp/alt.nes FRAMES=2500 cargo test rom_harness -- --ignored --nocapture`.

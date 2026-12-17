@@ -63,6 +63,10 @@ pub struct Ppu {
     pub(crate) a12: bool,
     /// `cycle` at which A12 last went low.
     pub(crate) a12_low_since: u64,
+    /// Absolute dot at which the cartridge last raised its IRQ line by
+    /// an A12 clock (MMC3). The CPU's interrupt poll compares it with the
+    /// dot of its poll cycle; `0` for boards that raise IRQs another way.
+    pub(crate) mapper_irq_raised_at: u64,
 
     /// Dot of the current scanline at which sprite evaluation (for the
     /// next line) sets the sprite overflow flag.
@@ -124,6 +128,7 @@ impl Ppu {
             cycle: 0,
             a12: false,
             a12_low_since: 0,
+            mapper_irq_raised_at: 0,
 
             overflow_dot: None,
 
@@ -260,13 +265,84 @@ impl Ppu {
 
         if level {
             if at.saturating_sub(self.a12_low_since) >= Self::A12_FILTER_DOTS {
+                let was_pending = self.cart.irq_pending();
                 self.cart.clock_scanline();
+                if !was_pending && self.cart.irq_pending() {
+                    self.mapper_irq_raised_at = at;
+                }
             }
         } else {
             self.a12_low_since = at;
         }
 
         self.a12 = level;
+    }
+
+    /// Dots by which the mapper's IRQ line leads the CPU's poll cycle
+    /// (one dot: the edge is visible to a poll strictly after it; verified
+    /// by both `4-scanline_timing` ROMs, which fail at 0 and at 2).
+    pub(crate) const MAPPER_IRQ_POLL_LEAD: i64 = 1;
+
+    /// Whether the cartridge's IRQ line is seen asserted by an interrupt
+    /// poll made at absolute dot `poll_dot`: an edge raised after that
+    /// dot is only seen by the next instruction's poll.
+    pub(crate) fn mapper_irq_polled(&self, poll_dot: u64) -> bool {
+        self.cart.irq_pending()
+            && (self.mapper_irq_raised_at as i64 + Self::MAPPER_IRQ_POLL_LEAD) <= poll_dot as i64
+    }
+
+    /// Pattern table (A12) each of the eight sprite slots fetches while
+    /// `line` is being drawn, for the sprites of the next line, with 8x16
+    /// sprites: a sprite's table is bit 0 of its tile, and a slot with no
+    /// sprite fetches tile $FF, which is in the upper table
+    /// (<https://www.nesdev.org/wiki/MMC3#IRQ_Specifics>). The pre-render
+    /// line evaluates no sprites, so all of its slots are unused.
+    pub(crate) fn sprite_slot_a12_8x16(&self, line: i16) -> [bool; 8] {
+        let mut slots = [true; 8];
+        if line == 261 {
+            return slots;
+        }
+        let mut used = 0;
+        for sprite in 0..64 {
+            // The same range test `render_sprites` makes for the next line.
+            let row = line as i32 - self.oam[sprite * 4] as i32;
+            if (0..16).contains(&row) {
+                slots[used] = self.oam[sprite * 4 + 1] & 1 != 0;
+                used += 1;
+                if used == 8 {
+                    break;
+                }
+            }
+        }
+        slots
+    }
+
+    /// The A12 events of one rendering line with 8x16 sprites, in order:
+    /// background tiles from dot 5, a low period once they end, eight
+    /// two-fetch sprite slots every eight dots from dot 261 (high only for
+    /// slots whose table is `$1000`), then the background again from dot 325.
+    /// The filter in [`a12_set`](Self::a12_set) decides which rises count:
+    /// two consecutive high slots are only four dots apart and are filtered,
+    /// a high slot two or more slots after the previous one clocks.
+    fn a12_events_8x16(&mut self, old_dot: i32, base: u64, bg_high: bool) {
+        let fire = |ppu: &mut Self, event_dot: i32, level: bool| {
+            if old_dot < event_dot && event_dot <= ppu.dot {
+                let at = base + (event_dot - old_dot) as u64;
+                ppu.a12_set(level, at);
+            }
+        };
+        fire(self, 5, bg_high);
+        fire(self, 257, false);
+        if old_dot < 321 && self.dot >= 261 {
+            let slots = self.sprite_slot_a12_8x16(self.scanline);
+            for (slot, high) in slots.into_iter().enumerate() {
+                if high {
+                    fire(self, 261 + 8 * slot as i32, true);
+                    fire(self, 265 + 8 * slot as i32, false);
+                }
+            }
+        }
+        fire(self, 325, bg_high);
     }
 
     /// True while the PPU is running its background/sprite fetch
@@ -540,16 +616,20 @@ impl Ppu {
             // classic clock at dot ~260; with BG at $1000 / sprites at
             // $0000 it gives one at ~324; with both on the same table
             // A12 never rises after the first fetch, exactly like
-            // hardware. 8x16 sprites count as "high" because unused
-            // sprite slots fetch tile $FF ($1000 table).
+            // hardware. 8x16 sprites choose their table per sprite, so
+            // they get the eight slot fetches of the sprite phase
+            // instead (`a12_events_8x16`).
             if self.fetching() {
                 let bg_high = self.ctrl & 0x10 != 0;
-                let sprite_high = self.ctrl & 0x28 != 0;
-
-                for (event_dot, level) in [(5, bg_high), (261, sprite_high), (325, bg_high)] {
-                    if old_dot < event_dot && event_dot <= self.dot {
-                        let at = base + (event_dot - old_dot) as u64;
-                        self.a12_set(level, at);
+                if self.ctrl & 0x20 != 0 {
+                    self.a12_events_8x16(old_dot, base, bg_high);
+                } else {
+                    let sprite_high = self.ctrl & 0x08 != 0;
+                    for (event_dot, level) in [(5, bg_high), (261, sprite_high), (325, bg_high)] {
+                        if old_dot < event_dot && event_dot <= self.dot {
+                            let at = base + (event_dot - old_dot) as u64;
+                            self.a12_set(level, at);
+                        }
                     }
                 }
             }

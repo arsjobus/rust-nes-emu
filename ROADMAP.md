@@ -15,12 +15,12 @@ This roadmap tracks practical improvements to **runes**, a Rust NES emulator. It
 The supported mapper numbers are listed in the README and in `mapper::SUPPORTED`. Add mapper support incrementally, with focused tests for banking, mirroring, RAM, and IRQ behavior where applicable.
 
 - [X] **Mapper 1 — MMC1 (and 155, MMC1A):** serial register writes, PRG/CHR banking, mirroring modes, PRG RAM enable and banking (SOROM/SXROM/SZROM), 32 KiB boards, and the consecutive-write rule.
-- [X] **Mapper 4 — MMC3:** PRG/CHR banking, mirroring, RAM protection, and scanline IRQ timing.
+- [X] **Mapper 4 — MMC3 (and 118, 119, 206):** PRG/CHR banking, mirroring, PRG RAM enable, A12-clocked scanline IRQ with cycle-accurate timing (both `4-scanline_timing` ROMs pass), MMC3A/MMC6 submappers, TQROM.
 - [X] **Mapper 3 — CNROM:** CHR bank switching and bus-conflict behavior where required by the board.
 - [X] **Mapper 7 — AxROM:** PRG banking and one-screen mirroring.
 - [ ] **Additional common mappers:** prioritize based on test ROM availability and requested games; candidates include 23/25 (VRC) and Sunsoft 5B expansion audio for mapper 69. Mappers 28 (Action 53), 34 (BNROM/NINA-001), 69 (FME-7), 11 and 71 are implemented.
 - [X] **Mapper module layout:** each board family lives in its own module under `src/cartridge/mapper/`, iNES parsing is in `src/cartridge/header.rs`, and shared code treats every mapper through the `Mapper` trait; a sweep test runs every supported mapper with odd ROM sizes and hostile register writes.
-- [ ] **Mapper verification phases:** [roadmap-mappers.md](roadmap-mappers.md) breaks the review of every supported mapper into phases with checklists (phase 1, Action 53, is code-complete and waiting for ROM verification; phase 3, FME-7, has its audit and tests done except Sunsoft 5B audio; phase 4, MMC1 and MMC1A, has its audit, fixes and tests done and waits for ROM verification).
+- [ ] **Mapper verification phases:** [roadmap-mappers.md](roadmap-mappers.md) breaks the review of every supported mapper into phases with checklists (phase 1, Action 53, is code-complete and waiting for ROM verification; phase 3, FME-7, has its audit and tests done except Sunsoft 5B audio; phase 4, MMC1 and MMC1A, has its audit, fixes and tests done and waits for ROM verification; phase 5, the MMC3 family, has its IRQ timing, revisions, MMC6, TQROM and 8x16 A12 work done and waits for game checks).
 - [ ] **ROM format coverage:** improve NES 2.0 header parsing and report unsupported board variants or malformed images clearly.
 
 ## Accuracy and reliability

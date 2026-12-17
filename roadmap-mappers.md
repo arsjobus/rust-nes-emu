@@ -22,7 +22,7 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 2 | BNROM / NINA-001 (34) | code and tests done; waiting for `mosh_lift.nes` with a trace |
 | 3 | Sunsoft FME-7 (69) | audit, fixes and tests done; open: Sunsoft 5B audio, IRQ poll point, ROM check with `Bobl.nes` |
 | 4 | MMC1 (1, 155) | audit, fixes and tests done; waiting for ROM verification (Shinsenden, Dr. Mario, an SXROM/SZROM game) |
-| 5 | MMC3 family (4, 118, 206) | not started |
+| 5 | **MMC3 family (4, 118, 119, 206)** | IRQ timing, revisions, MMC6, TQROM, 8x16 A12 done; open: game checks, 4 KiB-sprite edge cases, mappers 118/206 audit items |
 | 6 | NROM (0) | not started |
 | 7 | UxROM (2, 180) | not started |
 | 8 | CNROM (3) | not started |
@@ -318,18 +318,73 @@ Status: **audit, fixes and tests done; ROM verification pending.**
 
 **Done when:** 4C and 4D items are ticked or turned into BUG entries, and 4E is ticked.
 
-## Phase 5 - MMC3 family (iNES 4, 118, 206)
+## Phase 5 - MMC3 family (iNES 4, 118, 119, 206)
 
-Spec: the MMC3 page, TxSROM (118), Namco 108 (206). Code: `mmc3.rs`. Known: `BUGS.md` OPEN-004.
+Spec: [MMC3](https://www.nesdev.org/wiki/MMC3), [MMC6](https://www.nesdev.org/wiki/MMC6),
+[Programming MMC3](https://www.nesdev.org/wiki/Programming_MMC3), [iNES 118](https://www.nesdev.org/wiki/INES_Mapper_118),
+[iNES 119](https://www.nesdev.org/wiki/INES_Mapper_119), [iNES 206](https://www.nesdev.org/wiki/INES_Mapper_206),
+[NES 2.0 submappers](https://www.nesdev.org/wiki/NES_2.0_submappers#004:_1_MMC6), blargg's `mmc3_test` / `mmc3_test_2`
+readmes. Code: `src/cartridge/mapper/mmc3.rs`, A12 model in `src/ppu/mod.rs`, IRQ poll in `src/nes.rs`.
+Status: **code and tests done; game checks pending.**
 
-- [ ] Register decode (even/odd addresses), PRG/CHR banking modes, mirroring, four-screen boards.
-- [ ] IRQ: reload, latch, enable/disable, **revision A vs B** (`mmc3_irq_tests` 5 fails by design today).
-- [ ] A12 clocking: the scanline renderer cannot produce edges on the exact dots (OPEN-004). Decide whether
-      to model per-fetch A12 with the low-pass filter, and what it needs from the PPU.
-- [ ] MMC6 (NES 2.0 submapper): 1 KiB PRG RAM with the split enable bits (`6-MMC6` fails today).
-- [ ] TxSROM (118): per-nametable CIRAM selection from CHR bank bit 7; Namco 108 (206): no IRQ, no mirroring.
-- [ ] PRG RAM protection and battery behaviour.
-- [ ] ROMs: `mmc3_test`, `mmc3_test_2`, `mmc3_irq_tests`; games: split-screen titles for IRQ-visible glitches.
+### 5A - Spec audit
+
+- [x] `$8000/$8001` (even/odd, whole `$8000-$9FFF`): bank select bits 2-0, PRG mode bit 6, CHR inversion bit 7; R0/R1 ignore
+      bit 0; PRG modes swap `$8000`/`$C000` with the second-last bank; `$E000` fixed to the last
+      (`mmc3_prg_and_chr_banking_in_both_modes`).
+- [x] `$A000` mirroring (0 vertical, 1 horizontal); four-screen headers are never overridden.
+- [x] `$A001`: bit 7 chip enable (disabled = open bus). **Bit 6 write protect is deliberately ignored** (BUG-043).
+- [x] `$C000/$C001/$E000/$E001` decode and semantics; the counter keeps running while IRQs are disabled.
+- [x] IRQ revisions: submapper 0 "normal" (IRQ whenever the counter is 0 after a clock), submapper 4 and 1 "alternate" (BUG-042).
+- [x] MMC6 (submapper 1): `$7000-$7FFF` 1 KiB, `$8000` bit 5, `$A001` `HhLl`, zero-reading half, open bus rules (BUG-043).
+- [x] TxSROM 118: nametable page = bit 7 of the bank register that covers that nametable's slot, both inversion states.
+- [x] TQROM 119: bit 6 selects the 8 KiB CHR RAM (bank & 7), ROM uses bits 5-0 (BUG-044).
+- [x] Namco 108 206: only `$8000/$8001`, three/six/four-bit masks, fixed header mirroring, no IRQ.
+- [x] No PRG RAM when a NES 2.0 header says 0 (*Low G Man*).
+- [ ] R6/R7 are 8 bits wide on purpose (over-sized ROM hacks); revisit if a real board needs the 6-bit wrap.
+- [ ] Power-up values of R0-R7 are all zero (hardware: unspecified); some emulators use `0,2,4,5,6,7,0,1`. Only a game that
+      jumps out of the fixed bank before initialising would care.
+- [ ] 206 keeps PRG RAM for iNES 1.0 images (hardware has none); only a NES 2.0 size of 0 removes it.
+- [ ] `$C001` "reload glitch" (double write with no clock between): not modelled, no known game triggers it.
+- [ ] Variants not implemented: 37, 47, 48, 74, 191, 192, 194, 195, 245 and the MC-ACC chip (phase 17).
+
+### 5B - A12 / IRQ timing
+
+- [x] Rising-edge clock with a 10-dot low filter, `$2006/$2007` clocking outside rendering, pre-render line clock.
+- [x] **BUG-041** IRQ polled one cycle before the end of the instruction like the APU/NMI: both `4-scanline_timing` ROMs pass.
+- [x] **BUG-044** 8x16 sprites replay the eight slot fetches (unused slot = tile `$FF`): up to four clocks a line, none
+      when a game keeps BG at `$1000` and every slot high.
+- [ ] Pre-render line with 8x16 sprites: all slots assumed unused. Hardware likely keeps the previous secondary OAM.
+- [ ] *Wario's Woods* extra clock on the pre-render line on alternate frames (M2 filter phase); not modelled.
+- [ ] Sprite fetch while `$2001` bit 4 is clear and OAM was being written mid-line: OAM is read at the fetch dot.
+
+### 5C - Tests
+
+- [x] ROMs in `tests/rom-tests.tsv`: `mmc3_test` 1-5 and `mmc3_test_2` 1-5 (all pass).
+- [x] Unit: normal vs alternate IRQ, MMC6 RAM gating, PRG RAM absent, TQROM RAM/ROM, existing banking/TxSROM/Namco tests.
+- [x] PPU: 8x16 slot levels, free/full lines, four clocks a line, BG `$1000`, 8x8 unaffected.
+- [x] Mappers 4, 118, 119, 206 are in the hostile-input sweep.
+- [ ] Through the bus with a real instruction stream: program an IRQ, `CLI`, take exactly one IRQ, acknowledge (like FME-7's).
+- [ ] `warm_reset_keeps_mapper_registers`: add an MMC3 part (counter and latch survive reset).
+- [ ] Header-patched `6-MMC3_alt.nes`: cannot be committed (ROM); document the 5-line patch in `tests/README.md`.
+
+### 5D - ROM and game checks (files not in the repo)
+
+- [x] `6-MMC3_alt` and `6-MMC6` with header patched to submapper 4 (pass); submapper 1 cannot report through `$6000`
+      (MMC6 has no RAM there).
+- [ ] `mmc3_irq_tests` 1-6: screen-reported; compare a frame dump.
+- [ ] *Super Mario Bros. 3* (status bar split), *Kirby's Adventure*, *Mega Man 3-6* (8x16?), *Crystalis* (alternate IRQ).
+- [ ] *StarTropics* and *Zoda's Revenge* with a battery save (BUG-043 untested on the ROM).
+- [ ] *High Speed* / *Pin-Bot* (TQROM, mapper 119); *Low G Man* (NES 2.0 no-RAM header or open bus).
+- [ ] A TxSROM game (*NES Play Action Football*, *Armadillo*) and a DxROM game (*Gauntlet* four-screen, *Rolling Thunder*).
+- [ ] *Wario's Woods*, *Klax*: confirm no IRQ shake worse than hardware.
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+### 5E - Docs
+
+- [x] Module comment in `mmc3.rs` (variants, deliberate deviations), `mapper/mod.rs` table, README (4, 119), `ROADMAP.md`, `BUGS.md`.
+
+**Done when:** 5A/5B open items are ticked or turned into BUG entries, and 5C-5D are ticked.
 
 ## Phase 6 - NROM (iNES 0)
 
@@ -404,6 +459,7 @@ Spec: the MMC3 page, TxSROM (118), Namco 108 (206). Code: `mmc3.rs`. Known: `BUG
 Each needs a spec audit, tests and ROM check before it is added to `SUPPORTED`; prioritise by requested games.
 
 - [ ] 10 (MMC4)
+- [ ] MMC3 relatives: 37, 47, 48, 74, 191, 192, 194, 195, 245; MC-ACC (submapper 3)
 - [ ] 22 (the `m22chrbankingtest` ROM in `BUGS.md` stops with "Unsupported mapper 22")
 - [ ] 21 / 23 / 25 (VRC2/VRC4)
 - [ ] 24 / 26 (VRC6)

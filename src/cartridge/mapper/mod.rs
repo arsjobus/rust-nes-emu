@@ -9,7 +9,7 @@
 //! | `mmc1`            | 1, 155 (SxROM, MMC1A, 512 KiB SUROM)     |
 //! | `uxrom`           | 2, 180                                   |
 //! | `cnrom`           | 3                                        |
-//! | `mmc3`            | 4, 118 (TxSROM), 206 (Namco 108)         |
+//! | `mmc3`            | 4 (MMC3, MMC6), 118 (TxSROM), 119 (TQROM), 206 (Namco 108) |
 //! | `mmc5`            | 5                                        |
 //! | `axrom`           | 7                                        |
 //! | `mmc2`            | 9                                        |
@@ -62,6 +62,17 @@ pub use uxrom::{Uxrom180Mapper, UxromMapper};
 
 use super::Mirroring;
 
+/// What a read of PRG RAM returns on a board that can gate it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrgRamRead {
+    /// The RAM byte.
+    Ram,
+    /// The chip answers, but with zero (a disabled MMC6 half).
+    Zero,
+    /// Nothing drives the bus: the CPU sees the last value on it.
+    OpenBus,
+}
+
 /// The board a loaded cartridge uses.
 #[derive(Clone, Copy, Debug)]
 pub enum MapperKind {
@@ -84,6 +95,7 @@ pub enum MapperKind {
     Uxrom180,
     Namco108,
     TxSrom,
+    Tqrom,
     Fme7,
     Action53,
 }
@@ -107,6 +119,7 @@ pub const SUPPORTED: &[(u16, &str)] = &[
     (79, "NINA-03 / NINA-06"),
     (87, "Jaleco / Konami 87"),
     (118, "TxSROM"),
+    (119, "TQROM"),
     (140, "Jaleco JF-11 / JF-14"),
     (155, "MMC1A"),
     (180, "UxROM (fixed first bank)"),
@@ -153,7 +166,7 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
         155 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(info, true))),
         2 => (MapperKind::Uxrom, Box::new(UxromMapper::new())),
         3 => (MapperKind::Cnrom, Box::new(CnromMapper::new())),
-        4 => (MapperKind::Mmc3, Box::new(Mmc3Mapper::new(vertical))),
+        4 => (MapperKind::Mmc3, Box::new(Mmc3Mapper::for_board(info))),
         5 => (MapperKind::Mmc5, Box::new(Mmc5Mapper::new(vertical))),
         7 => (MapperKind::Axrom, Box::new(AxromMapper::new())),
         9 => (MapperKind::Mmc2, Box::new(Mmc2Mapper::new(vertical))),
@@ -165,12 +178,19 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
         71 => (MapperKind::Camerica, Box::new(CamericaMapper::new())),
         79 => (MapperKind::Nina03, Box::new(Nina03Mapper::new())),
         87 => (MapperKind::Jaleco87, Box::new(Mapper87::new())),
-        118 => (MapperKind::TxSrom, Box::new(Mmc3Mapper::txsrom(vertical))),
+        118 => (
+            MapperKind::TxSrom,
+            Box::new(Mmc3Mapper::txsrom(vertical).with_prg_ram(info.prg_ram_len > 0)),
+        ),
+        119 => (
+            MapperKind::Tqrom,
+            Box::new(Mmc3Mapper::tqrom(vertical).with_prg_ram(info.prg_ram_len > 0)),
+        ),
         140 => (MapperKind::Jaleco140, Box::new(Mapper140::new())),
         180 => (MapperKind::Uxrom180, Box::new(Uxrom180Mapper::new())),
         206 => (
             MapperKind::Namco108,
-            Box::new(Mmc3Mapper::namco108(vertical)),
+            Box::new(Mmc3Mapper::namco108(vertical).with_prg_ram(info.prg_ram_len > 0)),
         ),
         n => {
             let list: Vec<String> = SUPPORTED.iter().map(|(n, _)| n.to_string()).collect();
@@ -244,6 +264,22 @@ pub trait Mapper {
 
     fn prg_ram_writable(&self) -> bool {
         self.prg_ram_enabled()
+    }
+
+    /// What a CPU read in `$6000-$7FFF` gets from PRG RAM. The default is
+    /// "RAM while [`prg_ram_enabled`](Mapper::prg_ram_enabled), otherwise the
+    /// bus floats"; the MMC6 gates each 512-byte half on its own.
+    fn prg_ram_read(&self, _addr: u16) -> PrgRamRead {
+        if self.prg_ram_enabled() {
+            PrgRamRead::Ram
+        } else {
+            PrgRamRead::OpenBus
+        }
+    }
+
+    /// Whether a CPU write at `addr` in `$6000-$7FFF` reaches PRG RAM.
+    fn prg_ram_write(&self, _addr: u16) -> bool {
+        self.prg_ram_writable()
     }
 
     /// Offset into PRG RAM for a CPU address in `$6000-$7FFF`.

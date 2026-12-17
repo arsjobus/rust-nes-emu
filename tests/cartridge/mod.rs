@@ -266,12 +266,17 @@ fn mmc3_prg_ram_is_usable_at_power_on() {
     assert_eq!(cart.cpu_read(0x6000), 0x5a);
 
     // ...and $A001 can still disable / write-protect it.
-    cart.cpu_write(0xa001, 0xc0); // enabled, write-protected
+    // Bit 6 is the MMC3's write protect but the MMC6's "write $7200-$73FF"
+    // enable, so a plain MMC3 image leaves RAM writable (StarTropics).
+    cart.cpu_write(0xa001, 0xc0);
     cart.cpu_write(0x6000, 0x11);
-    assert_eq!(cart.cpu_read(0x6000), 0x5a);
+    assert_eq!(cart.cpu_read(0x6000), 0x11);
 
     cart.cpu_write(0xa001, 0x00); // disabled
     assert_eq!(cart.cpu_read(0x6000), 0);
+    cart.cpu_write(0x6000, 0x22); // ignored while disabled
+    cart.cpu_write(0xa001, 0x80);
+    assert_eq!(cart.cpu_read(0x6000), 0x11);
 }
 
 /// Writes to the unmapped $4020-$5FFF window must not reach mappers
@@ -1701,4 +1706,230 @@ fn mmc1_ram_size_comes_from_the_header_for_ines_and_nes2() {
     cart.cpu_write(0x6000, 1);
     mmc1_write_register(&mut cart, 0xa000, 0x08);
     assert_eq!(cart.cpu_read(0x6000), 0, "second 8 KiB bank is separate");
+}
+
+// ---- MMC3 family: IRQ revisions, MMC6, TQROM, PRG RAM -----------------
+
+/// 128 KiB PRG, 64 KiB CHR ROM, NES 2.0 mapper 4 with the given submapper
+/// and the PRG RAM size nibbles of byte 10 (`0` = no PRG RAM at all).
+fn mmc3_nes2(submapper: u8, ram_nibbles: u8) -> Vec<u8> {
+    let mut data = raw_ines(8, 8, 0x40, 0x08);
+    data[8] = submapper << 4;
+    data[10] = ram_nibbles;
+    data
+}
+
+fn mmc3_irq_setup(cart: &mut super::Cartridge, latch: u8) {
+    cart.cpu_write(0xc000, latch);
+    cart.cpu_write(0xc001, 0);
+    cart.cpu_write(0xe000, 0); // disable and acknowledge
+    cart.cpu_write(0xe001, 0); // enable
+}
+
+/// Clocks the counter and reports whether it raised the line, then
+/// acknowledges so the next clock starts from a clear line.
+fn mmc3_clock_irq(cart: &mut super::Cartridge) -> bool {
+    cart.clock_scanline();
+    let raised = cart.irq_pending();
+    cart.cpu_write(0xe000, 0);
+    cart.cpu_write(0xe001, 0);
+    raised
+}
+
+/// blargg `mmc3_test_2/5-MMC3`: a latch of 0 interrupts on every clock.
+#[test]
+fn mmc3_normal_irq_fires_on_every_clock_when_the_latch_is_zero() {
+    for submapper in [0u8, 2, 3] {
+        let mut cart = load_image(&mmc3_nes2(submapper, 0x07)).unwrap();
+        mmc3_irq_setup(&mut cart, 0);
+        for clock in 0..4 {
+            assert!(
+                mmc3_clock_irq(&mut cart),
+                "submapper {submapper}, clock {clock}"
+            );
+        }
+        // Reloading to 0 after the counter reached 0 by counting down.
+        mmc3_irq_setup(&mut cart, 1);
+        assert!(!mmc3_clock_irq(&mut cart)); // reload 1
+        assert!(mmc3_clock_irq(&mut cart)); // 1 -> 0
+        cart.cpu_write(0xc000, 0);
+        assert!(mmc3_clock_irq(&mut cart), "reload 0 after reaching 0");
+    }
+}
+
+/// blargg `mmc3_test_2/6-MMC3_alt`, test 2: no IRQ for a natural reload to 0.
+#[test]
+fn mmc3_alternate_irq_fires_once_when_the_latch_is_zero() {
+    for submapper in [4u8, 1] {
+        let mut cart = load_image(&mmc3_nes2(submapper, 0x07)).unwrap();
+        mmc3_irq_setup(&mut cart, 2);
+        assert!(!mmc3_clock_irq(&mut cart)); // reload 2
+        assert!(!mmc3_clock_irq(&mut cart)); // 1
+        assert!(mmc3_clock_irq(&mut cart), "2 -> 1 -> 0 is a change to zero");
+        cart.cpu_write(0xc000, 0);
+        for clock in 0..4 {
+            assert!(
+                !mmc3_clock_irq(&mut cart),
+                "submapper {submapper}: reload 0 -> 0, clock {clock}"
+            );
+        }
+    }
+}
+
+/// blargg `mmc3_test_2/6-MMC3_alt`, test 3: a `$C001` reload to 0 does count.
+#[test]
+fn mmc3_alternate_irq_fires_when_a_c001_reload_brings_the_counter_to_zero() {
+    let mut cart = load_image(&mmc3_nes2(4, 0x07)).unwrap();
+    mmc3_irq_setup(&mut cart, 2);
+    for _ in 0..3 {
+        mmc3_clock_irq(&mut cart); // 2, 1, 0
+    }
+    cart.cpu_write(0xc000, 0);
+    assert!(!mmc3_clock_irq(&mut cart));
+    assert!(!mmc3_clock_irq(&mut cart));
+    cart.cpu_write(0xc001, 0); // reload requested
+    assert!(
+        mmc3_clock_irq(&mut cart),
+        "reload due to $C001, counter already 0"
+    );
+    assert!(!mmc3_clock_irq(&mut cart), "the next one is natural again");
+}
+
+#[test]
+fn mmc3_alternate_irq_still_counts_down_and_honours_enable() {
+    let mut cart = load_image(&mmc3_nes2(4, 0x07)).unwrap();
+    cart.cpu_write(0xc000, 1);
+    cart.cpu_write(0xc001, 0);
+    cart.cpu_write(0xe000, 0); // disabled: the counter runs, nothing is raised
+    for _ in 0..3 {
+        cart.clock_scanline(); // reload 1, 1 -> 0, reload 1
+        assert!(!cart.irq_pending());
+    }
+    cart.cpu_write(0xe001, 0);
+    cart.clock_scanline(); // 1 -> 0 is a change to zero: raised
+    assert!(cart.irq_pending());
+}
+
+#[test]
+fn mmc6_prg_ram_is_one_kib_gated_by_8000_bit_5_and_a001() {
+    // 1 KiB battery-backed PRG RAM, as on HKROM.
+    let mut cart = load_image(&mmc3_nes2(1, 0x40)).unwrap();
+    // Powers on disabled; $6000-$6FFF never answers.
+    assert_eq!(cart.cpu_read_driven(0x7000), None);
+    cart.cpu_write(0x7000, 0x11);
+    cart.cpu_write(0x8000, 0x20); // RAM enable, but $A001 is still zero
+    assert_eq!(cart.cpu_read_driven(0x7000), None);
+
+    cart.cpu_write(0xa001, 0xf0); // both halves readable and writable
+    assert_eq!(cart.cpu_read_driven(0x6000), None, "$6000-$6FFF has no RAM");
+    cart.cpu_write(0x7000, 0xaa);
+    cart.cpu_write(0x7200, 0x55);
+    assert_eq!(cart.cpu_read_driven(0x7000), Some(0xaa));
+    assert_eq!(cart.cpu_read_driven(0x7200), Some(0x55));
+    // 1 KiB, mirrored every 1 KiB through $7000-$7FFF.
+    assert_eq!(cart.cpu_read_driven(0x7400), Some(0xaa));
+    assert_eq!(cart.cpu_read_driven(0x7e00), Some(0x55));
+
+    // Upper half unreadable: it answers zero, the lower half is untouched,
+    // and writes to the unreadable half are lost.
+    cart.cpu_write(0xa001, 0x30);
+    assert_eq!(cart.cpu_read_driven(0x7200), Some(0));
+    cart.cpu_write(0x7200, 0x99);
+    cart.cpu_write(0x7000, 0xbb);
+    assert_eq!(cart.cpu_read_driven(0x7000), Some(0xbb));
+
+    // A write-enable bit means nothing while the half cannot be read, and
+    // with neither half readable the whole window floats.
+    cart.cpu_write(0xa001, 0x50);
+    assert_eq!(cart.cpu_read_driven(0x7000), None);
+    cart.cpu_write(0x7000, 0xcc);
+    cart.cpu_write(0xa001, 0xa0); // readable, write-protected
+    assert_eq!(cart.cpu_read_driven(0x7000), Some(0xbb));
+    cart.cpu_write(0x7000, 0xdd);
+    assert_eq!(cart.cpu_read_driven(0x7000), Some(0xbb));
+    assert_eq!(
+        cart.cpu_read_driven(0x7200),
+        Some(0x55),
+        "upper half kept its data"
+    );
+
+    // Disabling through $8000 holds $A001 at zero, so enabling again leaves
+    // the RAM unreadable until $A001 is written once more.
+    cart.cpu_write(0x8000, 0x00);
+    cart.cpu_write(0xa001, 0xf0);
+    cart.cpu_write(0x8000, 0x20);
+    assert_eq!(cart.cpu_read_driven(0x7000), None);
+    cart.cpu_write(0xa001, 0xa0);
+    assert_eq!(cart.cpu_read_driven(0x7000), Some(0xbb));
+}
+
+#[test]
+fn mmc3_without_a_declared_prg_ram_leaves_the_window_floating() {
+    // NES 2.0 says no PRG RAM (Low G Man style board).
+    let mut cart = load_image(&mmc3_nes2(0, 0x00)).unwrap();
+    cart.cpu_write(0x6000, 0x42);
+    assert_eq!(cart.cpu_read_driven(0x6000), None);
+    assert_eq!(cart.cpu_read_driven(0x7fff), None);
+
+    // With RAM declared (and for every iNES 1.0 image) it answers.
+    let mut cart = load_image(&mmc3_nes2(0, 0x07)).unwrap();
+    cart.cpu_write(0x6000, 0x42);
+    assert_eq!(cart.cpu_read_driven(0x6000), Some(0x42));
+    let mut cart = make_cart(4, 8, 8, false);
+    cart.cpu_write(0x6000, 0x42);
+    assert_eq!(cart.cpu_read_driven(0x6000), Some(0x42));
+}
+
+#[test]
+fn tqrom_chr_bank_bit_6_selects_the_board_chr_ram() {
+    // 64 KiB CHR ROM; every 8 KiB unit reads as its unit number.
+    let mut cart = make_cart(119, 8, 8, false);
+    let select = |c: &mut super::Cartridge, register: u8, value: u8| {
+        c.cpu_write(0x8000, register);
+        c.cpu_write(0x8001, value);
+    };
+
+    // R2 maps 1 KiB at $1000. Bank 0x43 is CHR RAM bank 3.
+    select(&mut cart, 2, 0x43);
+    assert_eq!(cart.chr_read(0x1000), 0);
+    cart.chr_write(0x1000, 0x77);
+    cart.chr_write(0x13ff, 0x78);
+    assert_eq!((cart.chr_read(0x1000), cart.chr_read(0x13ff)), (0x77, 0x78));
+
+    // A ROM bank ignores writes and shows ROM (1 KiB bank 40 = 8 KiB unit 5).
+    select(&mut cart, 2, 40);
+    assert_eq!(cart.chr_read(0x1000), 5);
+    cart.chr_write(0x1000, 0xee);
+    assert_eq!(cart.chr_read(0x1000), 5);
+
+    // The RAM kept its data, and only the low three bits pick the RAM bank.
+    select(&mut cart, 2, 0x4b);
+    assert_eq!(cart.chr_read(0x1000), 0x77);
+    select(&mut cart, 2, 0x44);
+    assert_eq!(cart.chr_read(0x1000), 0);
+
+    // A 2 KiB register carries the bit for both halves: R0 = 0x42 is RAM
+    // banks 2 and 3, so the byte written above shows at $0400.
+    select(&mut cart, 0, 0x42);
+    assert_eq!(cart.chr_read(0x0400), 0x77);
+    assert_eq!(cart.chr_read(0x07ff), 0x78);
+
+    // Bit 6 of ROM-side banks is not part of the ROM address (64 KiB only).
+    select(&mut cart, 3, 0x3f);
+    assert_eq!(cart.chr_read(0x1400), 7);
+}
+
+#[test]
+fn tqrom_is_an_mmc3_for_everything_but_chr() {
+    let mut cart = make_cart(119, 8, 8, false);
+    cart.cpu_write(0x8000, 6);
+    cart.cpu_write(0x8001, 3);
+    assert_eq!(cart.cpu_read(0x8000), 1);
+    cart.cpu_write(0xa000, 0);
+    assert_eq!(cart.mirroring, super::Mirroring::Vertical);
+    cart.cpu_write(0xa000, 1);
+    assert_eq!(cart.mirroring, super::Mirroring::Horizontal);
+    mmc3_irq_setup(&mut cart, 0);
+    cart.clock_scanline();
+    assert!(cart.irq_pending());
 }

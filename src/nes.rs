@@ -80,8 +80,8 @@ impl Nes {
             // ends; one raised later waits for the next instruction.
             // Instructions touching the PPU recorded their poll result
             // at that moment (a $2000/$2002 access may change it).
+            let poll_dot = start_dot + (instruction_cycles.saturating_sub(1) * 3) as u64;
             let nmi_taken = self.bus.take_nmi_poll().unwrap_or_else(|| {
-                let poll_dot = start_dot + (instruction_cycles.saturating_sub(1) * 3) as u64;
                 self.bus.ppu.nmi_pending
                     && self.bus.ppu.nmi_raised_at + Ppu::NMI_POLL_LEAD <= poll_dot
             });
@@ -96,7 +96,7 @@ impl Nes {
 
                 self.bus.apu.debug_event("NMI");
                 interrupt_cycles = self.cpu.nmi(&mut self.bus);
-            } else if (apu_irq_polled || self.bus.ppu.cart.irq_pending())
+            } else if (apu_irq_polled || self.bus.ppu.mapper_irq_polled(poll_dot))
                 && self.cpu.irq(&mut self.bus)
             {
                 // Level-triggered APU and mapper IRQ lines. Ignored while the
@@ -146,12 +146,12 @@ impl Nes {
         self.bus
             .controller
             .set_keyboard_record_trigger(keyboard.is_scancode_pressed(Scancode::Num0));
-        self.bus.controller.set_keyboard_a_turbo_trigger(
-            keyboard.is_scancode_pressed(Scancode::LShift),
-        );
-        self.bus.controller.set_keyboard_b_turbo_trigger(
-            keyboard.is_scancode_pressed(Scancode::RShift),
-        );
+        self.bus
+            .controller
+            .set_keyboard_a_turbo_trigger(keyboard.is_scancode_pressed(Scancode::LShift));
+        self.bus
+            .controller
+            .set_keyboard_b_turbo_trigger(keyboard.is_scancode_pressed(Scancode::RShift));
 
         /*
          * ---------------------------------------------------------

@@ -10,7 +10,7 @@ mod mirroring;
 use header::RomHeader;
 
 #[allow(unused_imports)]
-pub use mapper::{Mapper, MapperKind, SUPPORTED as SUPPORTED_MAPPERS};
+pub use mapper::{Mapper, MapperKind, PrgRamRead, SUPPORTED as SUPPORTED_MAPPERS};
 pub use mirroring::Mirroring;
 
 const PRG_RAM_SIZE: usize = 64 * 1024;
@@ -221,10 +221,14 @@ impl Cartridge {
             0x6000..=0x7fff => {
                 if let Some(value) = self.mapper.cpu_read_ram_window(&self.prg, addr) {
                     Some(value)
-                } else if self.mapper.prg_ram_enabled() {
-                    Some(self.prg_ram[self.mapper.cpu_ram_index(addr) % self.prg_ram.len()])
                 } else {
-                    None
+                    match self.mapper.prg_ram_read(addr) {
+                        PrgRamRead::Ram => {
+                            Some(self.prg_ram[self.mapper.cpu_ram_index(addr) % self.prg_ram.len()])
+                        }
+                        PrgRamRead::Zero => Some(0),
+                        PrgRamRead::OpenBus => None,
+                    }
                 }
             }
 
@@ -279,7 +283,7 @@ impl Cartridge {
             // a stray write to this range switched GxROM banks).
             0x6000..=0x7fff => {
                 self.mapper.cpu_write_prg_ram_area(addr, value);
-                if self.mapper.prg_ram_writable() {
+                if self.mapper.prg_ram_write(addr) {
                     let index = self.mapper.cpu_ram_index(addr) % self.prg_ram.len();
                     self.prg_ram[index] = value;
                 }

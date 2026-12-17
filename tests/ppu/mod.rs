@@ -399,3 +399,151 @@ fn backdrop_is_black_until_the_program_writes_it() {
         ((r as u32) << 16) | ((g as u32) << 8) | b as u32
     );
 }
+
+// ---- MMC3 with 8x16 sprites: A12 follows the eight sprite slots ----------
+
+/// Runs `lines` scanlines from `start` one dot at a time and returns the
+/// `(scanline, dot)` of every MMC3 clock. The counter is set up so that each
+/// clock raises the IRQ line (latch 0, "normal" revision); the line is
+/// acknowledged right away so the next clock is visible too.
+fn mmc3_clock_points(ppu: &mut Ppu, start: i16, lines: usize) -> Vec<(i16, i32)> {
+    ppu.mask = 0x18;
+    ppu.scanline = start;
+    ppu.dot = 0;
+    let mut points = Vec::new();
+    for _ in 0..lines * 341 {
+        let line = ppu.scanline;
+        ppu.catch_up(1);
+        if ppu.cart.irq_pending() {
+            points.push((line, ppu.dot));
+            ppu.cart.cpu_write(0xe000, 0);
+            ppu.cart.cpu_write(0xe001, 0);
+        }
+    }
+    points
+}
+
+/// Puts `count` 8x16 sprites on the rows that line 11 draws (and the lines
+/// around it): OAM Y 7, so line 10's fetches load them for line 11.
+fn put_sprites(ppu: &mut Ppu, tiles: &[u8]) {
+    ppu.oam = [0xff; 256];
+    for (i, &tile) in tiles.iter().enumerate() {
+        ppu.oam[i * 4] = 7;
+        ppu.oam[i * 4 + 1] = tile;
+        ppu.oam[i * 4 + 2] = 0;
+        ppu.oam[i * 4 + 3] = (i * 8) as u8;
+    }
+}
+
+#[test]
+fn sprite_slots_in_8x16_mode_use_bit_0_of_the_tile_and_tile_ff_when_unused() {
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x20;
+    put_sprites(&mut ppu, &[2, 3, 4]);
+    // Line 10 loads the sprites that line 11 draws; slots past the third are unused.
+    assert_eq!(
+        ppu.sprite_slot_a12_8x16(10),
+        [false, true, false, true, true, true, true, true]
+    );
+    // Out of range: every slot is unused. The pre-render line has no sprites.
+    assert_eq!(ppu.sprite_slot_a12_8x16(100), [true; 8]);
+    assert_eq!(ppu.sprite_slot_a12_8x16(261), [true; 8]);
+    // Only the first eight sprites in range have slots.
+    put_sprites(&mut ppu, &[2; 12]);
+    assert_eq!(ppu.sprite_slot_a12_8x16(10), [false; 8]);
+}
+
+/// Wiki: "if a game uses 8x16 sprites with its background and sprites from
+/// PPU $0000, the MMC3 ends up counting each scanline that doesn't use all
+/// eight sprites" - once, when the first unused slot (tile $FF) rises.
+#[test]
+fn mmc3_counts_8x16_lines_that_leave_a_slot_unused_and_skips_full_lines() {
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x20; // 8x16, background at $0000
+    put_sprites(&mut ppu, &[2; 8]); // eight even-tile sprites: all slots low
+    // Fetch lines 7-22 load these sprites; lines 4-6 and 23+ leave every slot free.
+    let points = mmc3_clock_points(&mut ppu, 4, 22);
+    let on_full_lines: Vec<_> = points
+        .iter()
+        .filter(|(l, _)| (7..=22).contains(l))
+        .collect();
+    assert!(on_full_lines.is_empty(), "{points:?}");
+    assert!(
+        points.iter().any(|(l, _)| *l < 7),
+        "lines 4-6 have free slots: {points:?}"
+    );
+    assert!(
+        points.iter().any(|(l, _)| *l > 22),
+        "line 23+ has free slots: {points:?}"
+    );
+
+    // Seven sprites leave slot 7 unused: it rises at dot 317.
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x20;
+    put_sprites(&mut ppu, &[2; 7]);
+    let points = mmc3_clock_points(&mut ppu, 10, 1);
+    assert_eq!(points, vec![(10, 317)]);
+
+    // No sprites at all: slot 0 is unused and rises at dot 261, as with 8x8.
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x20;
+    put_sprites(&mut ppu, &[]);
+    assert_eq!(mmc3_clock_points(&mut ppu, 10, 1), vec![(10, 261)]);
+}
+
+/// Wiki: specific sprite sets make the counter decrement up to four times
+/// on a line, or the IRQ late "by some multiple of 8 pixels".
+#[test]
+fn mmc3_can_count_four_times_on_a_line_of_alternating_8x16_tables() {
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x20;
+    put_sprites(&mut ppu, &[2, 3, 2, 3, 2, 3, 2, 3]);
+    let dots: Vec<i32> = mmc3_clock_points(&mut ppu, 10, 1)
+        .iter()
+        .map(|p| p.1)
+        .collect();
+    assert_eq!(dots, vec![269, 285, 301, 317]);
+
+    // The first high slot decides how late the single clock is.
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x20;
+    put_sprites(&mut ppu, &[2, 2, 2, 3, 3, 3, 3, 3]);
+    let dots: Vec<i32> = mmc3_clock_points(&mut ppu, 10, 1)
+        .iter()
+        .map(|p| p.1)
+        .collect();
+    assert_eq!(dots, vec![285]);
+}
+
+/// With the background at $1000, 8x16 sprites that all sit at $1000 (or are
+/// unused, tile $FF) never let A12 fall for long: no clock, like 8x8 with
+/// both tables equal. A single even-tile sprite in slot 0 gives one clock.
+#[test]
+fn mmc3_8x16_with_the_background_at_1000_clocks_only_when_a_slot_is_low() {
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x30;
+    put_sprites(&mut ppu, &[]);
+    assert!(mmc3_clock_points(&mut ppu, 12, 4).is_empty());
+
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x30;
+    put_sprites(&mut ppu, &[2]);
+    // Slot 0 low (the single sprite), slots 1-7 high: the rise at slot 1.
+    assert_eq!(mmc3_clock_points(&mut ppu, 10, 1), vec![(10, 269)]);
+
+    // All eight low: the background's rise at dot 325 is the clock.
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x30;
+    put_sprites(&mut ppu, &[2; 8]);
+    assert_eq!(mmc3_clock_points(&mut ppu, 10, 1), vec![(10, 325)]);
+}
+
+/// 8x8 sprites keep the three-event model: BG $0000 / sprites $1000 clocks
+/// at dot 261 whatever the OAM holds.
+#[test]
+fn mmc3_8x8_clock_does_not_depend_on_the_sprites() {
+    let mut ppu = mmc3_ppu();
+    ppu.ctrl = 0x08;
+    put_sprites(&mut ppu, &[2; 8]);
+    assert_eq!(mmc3_clock_points(&mut ppu, 10, 1), vec![(10, 261)]);
+}
