@@ -2224,3 +2224,157 @@ fn uxrom_prg_ram_follows_the_header() {
         assert_eq!(ines.cpu_read_driven(0x6000), Some(0x44));
     }
 }
+
+// ---- CNROM (mapper 3) -----------------------------------------------
+
+/// A NES 2.0 CNROM image. Every byte of 8 KiB CHR bank `n` is `n`. PRG is
+/// `$FF` (no conflict) except a table of 0-255 at `$8100`. `ram_shift` is
+/// header byte 10 (0: no PRG RAM, 5: 2 KiB).
+fn cnrom_image(submapper: u8, prg_units: u8, chr_units: u8, ram_shift: u8) -> Vec<u8> {
+    let mut data = raw_ines(prg_units, chr_units, 0x30, 0x08);
+    data[8] = submapper << 4;
+    data[10] = ram_shift;
+    let prg_len = usize::from(prg_units) * 0x4000;
+    let (prg, chr) = data[16..].split_at_mut(prg_len);
+    prg.fill(0xff);
+    for i in 0..=255u8 {
+        prg[0x100 + usize::from(i)] = i;
+    }
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    data
+}
+
+#[test]
+fn cnrom_bank_select_wraps_by_the_chr_size_on_every_ppu_path() {
+    // 32 KiB is the original board; 128 KiB and up are the oversize ones.
+    for units in [1u8, 2, 4, 16, 128] {
+        let mut cart = load_image(&cnrom_image(1, 2, units, 0)).unwrap();
+        assert_eq!(cart.chr_read(0), 0, "powers up on bank 0");
+        for value in 0..=255u8 {
+            cart.cpu_write(0x8000, value);
+            for addr in [0x0000u16, 0x1fff] {
+                assert_eq!(cart.chr_read(addr), value % units);
+                assert_eq!(cart.chr_io_read(addr), value % units);
+                assert_eq!(cart.sprite_chr_read(addr), value % units);
+            }
+        }
+    }
+}
+
+#[test]
+fn cnrom_bus_conflicts_and_the_value_with_the_rom_byte() {
+    // Submapper 2 declares them; submapper 0 (unknown) assumes the real board.
+    for submapper in [0, 2] {
+        let mut cart = load_image(&cnrom_image(submapper, 2, 128, 0)).unwrap();
+        for rom_byte in 0..=255u8 {
+            for value in [0x00, 0x03, 0x55, 0xaa, 0xff] {
+                cart.cpu_write(0x8100 + u16::from(rom_byte), value);
+                assert_eq!(cart.chr_read(0), (value & rom_byte) % 128, "{submapper}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cnrom_submapper_1_has_no_bus_conflicts() {
+    let mut cart = load_image(&cnrom_image(1, 2, 4, 0)).unwrap();
+    cart.cpu_write(0x8100, 3); // the ROM byte there is 0
+    assert_eq!(cart.chr_read(0), 3);
+}
+
+#[test]
+fn cnrom_ines_1_images_have_bus_conflicts_like_the_real_board() {
+    // Cybernoid relies on this: PRG bank 0 is all zeroes here.
+    let mut cart = make_cart(3, 2, 4, false);
+    cart.cpu_write(0x8000, 3);
+    assert_eq!(cart.chr_read(0), 0);
+    cart.cpu_write(0xc000, 3); // bank 1 is all ones: 3 & 1
+    assert_eq!(cart.chr_read(0), 1);
+}
+
+#[test]
+fn cnrom_security_diode_bits_select_nothing_extra() {
+    let mut cart = load_image(&cnrom_image(0, 2, 4, 0)).unwrap();
+    for value in [0x32u8, 0x22, 0x12, 0x02] {
+        cart.cpu_write(0xffff, value);
+        assert_eq!(cart.chr_read(0), 2, "${value:02x}");
+    }
+}
+
+#[test]
+fn cnrom_prg_is_fixed_and_16k_images_are_mirrored() {
+    for (units, high) in [(1u8, 0u8), (2, 1)] {
+        let mut cart = make_cart(3, units, 4, false);
+        for value in [0, 1, 0xff] {
+            cart.cpu_write(0xc000, value);
+            assert_eq!((cart.cpu_read(0x8000), cart.cpu_read(0xffff)), (0, high));
+        }
+    }
+}
+
+#[test]
+fn cnrom_register_decodes_all_of_8000_to_ffff_and_nothing_below() {
+    let mut cart = load_image(&cnrom_image(1, 2, 4, 0)).unwrap();
+    for addr in [0x8000u16, 0x9abc, 0xc000, 0xffff] {
+        cart.cpu_write(addr, 2);
+        assert_eq!(cart.chr_read(0), 2, "${addr:04x}");
+        cart.cpu_write(addr, 0);
+    }
+    for addr in [0x4100u16, 0x5000, 0x6000, 0x7fff] {
+        cart.cpu_write(addr, 3);
+        assert_eq!(cart.chr_read(0), 0, "${addr:04x}");
+    }
+}
+
+#[test]
+fn cnrom_chr_rom_is_read_only_and_chr_ram_banks_are_writable() {
+    let mut rom = load_image(&cnrom_image(1, 2, 4, 0)).unwrap();
+    rom.chr_write(0, 0x77);
+    rom.chr_io_write(1, 0x77);
+    assert_eq!((rom.chr_read(0), rom.chr_read(1)), (0, 0));
+
+    // Homebrew with 32 KiB of CHR RAM.
+    let mut data = cnrom_image(1, 2, 0, 0);
+    data[11] = 9;
+    let mut ram = load_image(&data).unwrap();
+    for bank in 0..4u8 {
+        ram.cpu_write(0x8000, bank);
+        ram.chr_io_write(0x1234, 0x40 + bank);
+    }
+    for bank in 0..4u8 {
+        ram.cpu_write(0x8000, bank);
+        assert_eq!(ram.chr_read(0x1234), 0x40 + bank);
+    }
+}
+
+#[test]
+fn cnrom_prg_ram_follows_the_header() {
+    let mut none = load_image(&cnrom_image(0, 2, 4, 0)).unwrap();
+    none.cpu_write(0x6000, 0x5a);
+    assert_eq!(none.cpu_read_driven(0x6000), None);
+
+    // Hayauchi Super Igo: 2 KiB, seen four times in the window.
+    let mut small = load_image(&cnrom_image(0, 2, 4, 5)).unwrap();
+    small.cpu_write(0x6001, 0x5a);
+    for addr in [0x6001u16, 0x6801, 0x7001, 0x7801] {
+        assert_eq!(small.cpu_read(addr), 0x5a, "${addr:04x}");
+    }
+
+    let mut ines = make_cart(3, 2, 4, false);
+    ines.cpu_write(0x6000, 0x11);
+    ines.cpu_write(0x6800, 0x22);
+    assert_eq!((ines.cpu_read(0x6000), ines.cpu_read(0x6800)), (0x11, 0x22));
+}
+
+#[test]
+fn cnrom_mirroring_is_fixed_by_the_header() {
+    for vertical in [false, true] {
+        let mut cart = make_cart(3, 2, 4, vertical);
+        for value in [0, 0x10, 0xff] {
+            cart.cpu_write(0xc000, value);
+            assert_eq!(cart.mirroring_vertical, vertical);
+        }
+    }
+}

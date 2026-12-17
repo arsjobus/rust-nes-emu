@@ -42,7 +42,7 @@ Games which have mappers as:
 - Mapper 1 (MMC1B) - serial port with the consecutive-write rule, PRG/CHR modes, 512 KiB SUROM/SXROM,
   banked PRG RAM (SOROM/SXROM/SZROM), unbanked 32 KiB boards, SNROM RAM disable, NES 2.0 submapper 7
 - Mapper 2 (UxROM) - NES 2.0 submapper 2 bus conflicts; PRG RAM as the header declares it
-- Mapper 3 (CNROM)
+- Mapper 3 (CNROM) - bus conflicts (off with NES 2.0 submapper 1), oversize CHR, PRG RAM as the header declares it
 - Mapper 4 (MMC3) - scanline IRQ clocked by A12 (8x8 and 8x16 sprites), NES 2.0 submapper 4 (MMC3A) for the
   alternate IRQ, submapper 1 (MMC6, 1 KiB PRG RAM); `$A001` write protect is ignored on the plain MMC3
 - Mapper 5 (MMC5) - PRG/CHR banking, ExRAM and fill nametables, extended attributes,

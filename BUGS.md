@@ -390,3 +390,18 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
   stock boards leave the bus floating (*Holy Mapperel* reported 8K PRG RAM).
 - **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
   `uxrom_prg_ram_follows_the_header`, `uxrom_without_prg_ram_reads_open_bus_through_the_bus`.
+
+### BUG-050: CNROM had no bus conflicts
+
+- **Cause:** mapper 3 stored the written value unchanged. The board ANDs it with the ROM byte at that address, and
+  *Cybernoid* depends on this (it loads the wrong CHR bank without it).
+- **Fix:** `cnrom.rs` applies the AND unless the NES 2.0 submapper is 1. iNES 1.0 images get conflicts; a mapper
+  hack that needs them off must be tagged NES 2.0 submapper 1. Tests:
+  `cnrom_bus_conflicts_and_the_value_with_the_rom_byte`, `cnrom_ines_1_images_have_bus_conflicts_like_the_real_board`,
+  `cnrom_program_switches_chr_banks_through_the_bus`.
+
+### BUG-051: CNROM always had 8 KiB of PRG RAM
+
+- **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none or 2 KiB.
+- **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
+  `cnrom_prg_ram_follows_the_header`, `cnrom_without_prg_ram_reads_open_bus_through_the_bus`.

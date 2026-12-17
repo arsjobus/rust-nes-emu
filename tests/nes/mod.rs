@@ -553,3 +553,67 @@ fn warm_reset_keeps_the_uxrom_bank() {
         assert_eq!(nes.bus.read(window), 3, "mapper {mapper}");
     }
 }
+
+/// CNROM, 32 KiB PRG, four CHR banks each filled with `bank + 1`. The program
+/// reads CHR byte 0 through `$2007` after each of three bank switches and
+/// stores what it saw at `$0300-$0302`.
+fn cnrom_program_image() -> Vec<u8> {
+    let mut code = vec![0x78]; // SEI
+    for (slot, store) in [
+        // LDA #2, STA over a $FF ROM byte: no conflict.
+        [0xa9, 0x02, 0x8d, 0x00, 0x90],
+        // LDA #3, STA over a $01 ROM byte: the board sees 1.
+        [0xa9, 0x03, 0x8d, 0x01, 0x90],
+        // INC on that byte: writes $01, then $02, each ANDed with $01.
+        [0xee, 0x01, 0x90, 0xea, 0xea],
+    ]
+    .iter()
+    .enumerate()
+    {
+        code.extend_from_slice(store);
+        // LDA #0, STA $2006 twice, LDA $2007 (buffer), LDA $2007, STA $030n.
+        code.extend_from_slice(&[0xa9, 0x00, 0x8d, 0x06, 0x20, 0x8d, 0x06, 0x20]);
+        code.extend_from_slice(&[0xad, 0x07, 0x20, 0xad, 0x07, 0x20]);
+        code.extend_from_slice(&[0x8d, slot as u8, 0x03]);
+    }
+    let end = 0x8000 + code.len() as u16;
+    code.push(0x4c); // JMP *
+    code.extend_from_slice(&end.to_le_bytes());
+
+    let mut data = raw_ines(2, 4, 0x30, 0);
+    let (prg, chr) = data[16..].split_at_mut(0x8000);
+    prg.fill(0xff);
+    prg[..code.len()].copy_from_slice(&code);
+    prg[0x1001] = 0x01;
+    prg[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8 + 1);
+    }
+    data
+}
+
+#[test]
+fn cnrom_program_switches_chr_banks_through_the_bus() {
+    let mut nes = Nes::new(load_image(&cnrom_program_image()).unwrap());
+    nes.run_frame();
+    // Banks 2, 1 and 0, seen as fill values 3, 2 and 1.
+    assert_eq!(nes.bus.ram[0x300..0x303], [3, 2, 1]);
+}
+
+#[test]
+fn cnrom_without_prg_ram_reads_open_bus_through_the_bus() {
+    let mut data = raw_ines(2, 4, 0x30, 0x08);
+    data[10] = 0;
+    let mut nes = Nes::new(load_image(&data).unwrap());
+    nes.bus.write(0x6000, 0x11);
+    nes.bus.write(0x0000, 0xa7); // last value on the data bus
+    assert_eq!(nes.bus.read(0x6000), 0xa7);
+}
+
+#[test]
+fn warm_reset_keeps_the_cnrom_bank() {
+    let mut nes = Nes::new(load_image(&cnrom_program_image()).unwrap());
+    nes.bus.write(0x9000, 3);
+    nes.reset();
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 4);
+}
