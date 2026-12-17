@@ -1933,3 +1933,147 @@ fn tqrom_is_an_mmc3_for_everything_but_chr() {
     cart.clock_scanline();
     assert!(cart.irq_pending());
 }
+
+// ---- mapper 0 (NROM) -------------------------------------------------
+
+/// Mapper 0 image whose PRG and CHR bytes are given by their file offset.
+fn nrom_image(prg_units: u8, chr_units: u8, flags6: u8, flags7: u8) -> Vec<u8> {
+    let mut data = raw_ines(prg_units, chr_units, flags6, flags7);
+    let start = 16 + if flags6 & 4 != 0 { 512 } else { 0 };
+    for (i, byte) in data[start..].iter_mut().enumerate() {
+        // Differs between any two 2 KiB pages and between bytes of a page.
+        *byte = (i / 0x800) as u8 ^ (i % 251) as u8;
+    }
+    data
+}
+
+fn pattern(offset: usize) -> u8 {
+    (offset / 0x800) as u8 ^ (offset % 251) as u8
+}
+
+/// NES 2.0 mapper 0 image with the given PRG RAM shift nibbles (byte 10).
+fn nrom_nes2(ram_shifts: u8, flags6: u8) -> Vec<u8> {
+    let mut data = nrom_image(2, 1, flags6, 0x08);
+    data[10] = ram_shifts;
+    data
+}
+
+#[test]
+fn nrom_128_mirrors_and_nrom_256_maps_both_halves() {
+    for (units, len) in [(1u8, 0x4000usize), (2, 0x8000)] {
+        let mut cart = load_image(&nrom_image(units, 1, 0, 0)).unwrap();
+        // Writes must change nothing: NROM has no registers.
+        cart.cpu_write(0x8000, 0xff);
+        cart.cpu_write(0xffff, 0x55);
+        for addr in 0x8000..=0xffffu16 {
+            let offset = (addr as usize - 0x8000) % len;
+            assert_eq!(cart.cpu_read(addr), pattern(offset), "{units} {addr:04X}");
+        }
+    }
+}
+
+#[test]
+fn nrom_chr_rom_is_read_only_and_chr_ram_is_writable() {
+    let mut rom = load_image(&nrom_image(1, 1, 0, 0)).unwrap();
+    let before = rom.chr_read(0x1234);
+    rom.chr_write(0x1234, !before);
+    rom.chr_io_write(0x1234, !before);
+    assert_eq!(rom.chr_read(0x1234), before);
+
+    let mut ram = load_image(&nrom_image(1, 0, 0, 0)).unwrap();
+    for addr in [0u16, 0x0fff, 0x1000, 0x1fff] {
+        ram.chr_write(addr, (addr >> 4) as u8 ^ 0x5a);
+    }
+    for addr in [0u16, 0x0fff, 0x1000, 0x1fff] {
+        assert_eq!(ram.chr_read(addr), (addr >> 4) as u8 ^ 0x5a);
+    }
+}
+
+#[test]
+fn nrom_ines_1_has_8k_of_prg_ram() {
+    let mut cart = load_image(&nrom_image(2, 1, 0, 0)).unwrap();
+    for addr in 0x6000..=0x7fffu16 {
+        cart.cpu_write(addr, (addr >> 8) as u8 ^ addr as u8);
+    }
+    for addr in 0x6000..=0x7fffu16 {
+        assert_eq!(cart.cpu_read(addr), (addr >> 8) as u8 ^ addr as u8);
+    }
+}
+
+#[test]
+fn nrom_family_basic_ram_is_mirrored_through_the_window() {
+    // Shift 5 = 2 KiB volatile, shift 6 = 4 KiB battery-backed.
+    for (shifts, flags6, size) in [(0x05u8, 0u8, 0x800u16), (0x60, 2, 0x1000)] {
+        let mut cart = load_image(&nrom_nes2(shifts, flags6)).unwrap();
+        cart.cpu_write(0x6001, 0xa7);
+        for mirror in (0x6001..0x8000u16).step_by(size as usize) {
+            assert_eq!(cart.cpu_read(mirror), 0xa7, "{size:X} {mirror:04X}");
+        }
+        cart.cpu_write(0x6000 + size + 2, 0x39);
+        assert_eq!(cart.cpu_read(0x6002), 0x39);
+    }
+}
+
+#[test]
+fn nrom_without_declared_prg_ram_leaves_the_window_floating() {
+    let mut cart = load_image(&nrom_nes2(0, 0)).unwrap();
+    cart.cpu_write(0x6000, 0x12);
+    assert_eq!(cart.cpu_read_driven(0x6000), None);
+    assert_eq!(cart.cpu_read_driven(0x7fff), None);
+}
+
+#[test]
+fn nrom_battery_flag_or_trainer_keeps_ram_despite_a_zero_size() {
+    for flags6 in [2u8, 4] {
+        let mut cart = load_image(&nrom_nes2(0, flags6)).unwrap();
+        cart.cpu_write(0x6000, 0x12);
+        assert_eq!(cart.cpu_read_driven(0x6000), Some(0x12), "flags6 {flags6}");
+    }
+}
+
+#[test]
+fn nrom_368_maps_47k_from_4800() {
+    let mut cart = load_image(&nrom_image(3, 1, 0, 0)).unwrap();
+    cart.cpu_write(0x4800, 0xee);
+    cart.cpu_write(0x6000, 0xee);
+    assert_eq!(cart.cpu_read_driven(0x47ff), None);
+    for addr in 0x4800..=0xffffu16 {
+        // The first 2 KiB of the image are padding.
+        let expected = pattern(addr as usize - 0x4000);
+        assert_eq!(cart.cpu_read(addr), expected, "{addr:04X}");
+        assert_eq!(cart.cpu_read_mut(addr), Some(expected), "{addr:04X}");
+    }
+}
+
+/// NES 2.0 image with an exponent-notation PRG size of 2^`exponent` bytes.
+fn exponent_image(mapper: u8, exponent: u8) -> Vec<u8> {
+    let mut data = vec![0u8; 16];
+    data[0..4].copy_from_slice(b"NES\x1a");
+    data[4] = exponent << 2;
+    data[5] = 1;
+    data[6] = mapper << 4;
+    data[7] = (mapper & 0xf0) | 0x08;
+    data[9] = 0x0f;
+    data.extend((0..1usize << exponent).map(pattern));
+    data.extend(std::iter::repeat(0x77).take(0x2000));
+    data
+}
+
+#[test]
+fn nrom_accepts_the_8k_galaxian_prg_in_nes2_exponent_form() {
+    let cart = load_image(&exponent_image(0, 13)).unwrap();
+    for addr in 0x8000..=0xffffu16 {
+        assert_eq!(cart.cpu_read(addr), pattern(addr as usize % 0x2000));
+    }
+    assert_eq!(cart.chr_read(0), 0x77);
+}
+
+#[test]
+fn unusable_exponent_rom_sizes_are_rejected_without_panicking() {
+    // Too small for any board, and 8 KiB is only valid on NROM.
+    assert!(load_image(&exponent_image(0, 3)).is_err());
+    assert!(load_image(&exponent_image(4, 13)).is_err());
+    let mut huge = exponent_image(0, 14);
+    huge[4] = 0xff; // 2^63 * 7 bytes
+    assert!(load_image(&huge).is_err());
+}

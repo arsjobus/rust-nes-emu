@@ -38,7 +38,7 @@ https://github.com/arsjobus/intentional-computing
 
 Games which have mappers as:
 
-- Mapper 0 (NROM)
+- Mapper 0 (NROM) - including NROM-368 and NES 2.0 PRG RAM sizes
 - Mapper 1 (MMC1B) - serial port with the consecutive-write rule, PRG/CHR modes, 512 KiB SUROM/SXROM,
   banked PRG RAM (SOROM/SXROM/SZROM), unbanked 32 KiB boards, SNROM RAM disable, NES 2.0 submapper 7
 - Mapper 2 (UxROM)

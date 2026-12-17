@@ -1,5 +1,5 @@
 use super::*;
-use crate::cartridge::test_support::{make_cart, make_nrom_program};
+use crate::cartridge::test_support::{load_image, make_cart, make_nrom_program, raw_ines};
 
 /// Hand-assembled program, loaded at $8000:
 ///
@@ -437,4 +437,58 @@ fn mmc1_rmw_second_write_data_bit_is_dropped_through_the_bus() {
         nes.bus.write(0xe000, bit);
     }
     assert_eq!(nes.bus.read(0x8000), 5);
+}
+
+/// Each header arrangement must reach the PPU: write one byte into every
+/// nametable through `$2006/$2007` and see which ones share memory.
+#[test]
+fn nrom_header_mirroring_reaches_the_ppu_through_the_bus() {
+    for (flags6, pages) in [
+        (0u8, [0u8, 0, 1, 1]), // horizontal mirroring
+        (1, [0, 1, 0, 1]),     // vertical mirroring
+        (8, [0, 1, 2, 3]),     // four-screen
+    ] {
+        let mut nes = Nes::new(load_image(&raw_ines(1, 1, flags6, 0)).unwrap());
+        let mut last_written = [0u8; 4];
+        for table in 0..4u8 {
+            nes.bus.write(0x2006, 0x20 + table * 4);
+            nes.bus.write(0x2006, 0);
+            nes.bus.write(0x2007, table + 1);
+            last_written[pages[table as usize] as usize] = table + 1;
+        }
+        for table in 0..4u8 {
+            nes.bus.write(0x2006, 0x20 + table * 4);
+            nes.bus.write(0x2006, 0);
+            let _ = nes.bus.read(0x2007); // buffered
+            assert_eq!(
+                nes.bus.read(0x2007),
+                last_written[pages[table as usize] as usize],
+                "flags6 {flags6} table {table}"
+            );
+        }
+    }
+}
+
+/// An NROM-368 program boots from the right reset vector and executes code
+/// placed below `$8000`.
+#[test]
+fn nrom_368_runs_code_below_8000() {
+    let mut data = raw_ines(3, 1, 0, 0);
+    let at = |addr: usize| 16 + addr - 0x4000;
+    // $4800: LDA #$5A / STA $00 / JMP $4804
+    data[at(0x4800)..at(0x4800) + 7].copy_from_slice(&[0xa9, 0x5a, 0x85, 0x00, 0x4c, 0x04, 0x48]);
+    data[at(0xfffc)..at(0xfffc) + 2].copy_from_slice(&0x4800u16.to_le_bytes());
+    let mut nes = Nes::new(load_image(&data).unwrap());
+    nes.run_frame();
+    assert_eq!(nes.bus.read(0x0000), 0x5a);
+}
+
+#[test]
+fn nrom_absent_prg_ram_reads_open_bus_through_the_bus() {
+    let mut data = raw_ines(2, 1, 0, 0x08); // NES 2.0, no PRG RAM
+    data[10] = 0;
+    let mut nes = Nes::new(load_image(&data).unwrap());
+    nes.bus.write(0x0000, 0xc3);
+    let _ = nes.bus.read(0x0000);
+    assert_eq!(nes.bus.read(0x6000), 0xc3);
 }

@@ -23,8 +23,8 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 3 | Sunsoft FME-7 (69) | audit, fixes and tests done; open: Sunsoft 5B audio, IRQ poll point, ROM check with `Bobl.nes` |
 | 4 | MMC1 (1, 155) | audit, fixes and tests done; waiting for ROM verification (Shinsenden, Dr. Mario, an SXROM/SZROM game) |
 | 5 | **MMC3 family (4, 118, 119, 206)** | IRQ timing, revisions, MMC6, TQROM, 8x16 A12 done; open: game checks, 4 KiB-sprite edge cases, mappers 118/206 audit items |
-| 6 | NROM (0) | not started |
-| 7 | UxROM (2, 180) | not started |
+| 6 | NROM (0) | audit, fixes and tests done; open: game checks |
+| 7 | UxROM (2, 180) | **next to pick up** |
 | 8 | CNROM (3) | not started |
 | 9 | AxROM (7) | not started |
 | 10 | GxROM (66) | not started |
@@ -79,7 +79,8 @@ bus in front of the cartridge went unnoticed.
       line), so mapper registers survive it. Tested for Action 53, FME-7 and MMC3
       (`warm_reset_keeps_mapper_registers`). MMC1's shift register and the IRQ counters are covered in their phases.
 - [ ] Reset is `#[cfg(test)]` only (`BUGS.md` OPEN-005): the shipped binary has no warm reset to exercise this.
-- [ ] ROM loader: non-power-of-two PRG/CHR sizes, NES 2.0 size fields, PRG-RAM/CHR-RAM/battery sizes
+- [x] NES 2.0 exponent-multiplier ROM sizes (whole banks, plus 8 KiB PRG on NROM; BUG-047).
+- [ ] ROM loader: non-power-of-two PRG/CHR sizes, remaining NES 2.0 size fields, PRG-RAM/CHR-RAM/battery sizes
       taken from the header, trainer, and clear errors for unsupported variants (also in `ROADMAP.md`).
 - [ ] Bus conflicts: `ROADMAP.md` ticks "CNROM ... bus-conflict behavior where required", but only
       BNROM (submapper 2) models them. Decide a policy (NES 2.0 submapper when present, a stated default
@@ -388,9 +389,44 @@ Status: **code and tests done; game checks pending.**
 
 ## Phase 6 - NROM (iNES 0)
 
-- [ ] 16 KiB mirroring into `$C000`, 32 KiB direct; ignored extra PRG; CHR ROM vs RAM.
-- [ ] Family BASIC style PRG RAM at `$6000-$7FFF` and battery.
-- [ ] Mirroring from the header (horizontal, vertical, four-screen) through the PPU path.
+Spec: <https://www.nesdev.org/wiki/NROM>, <https://www.nesdev.org/wiki/INES_Mapper_000>,
+<https://www.nesdev.org/wiki/NROM-368>. Code: `nrom.rs`, size parsing in `header.rs`.
+Status: **audit, fixes and tests done; game checks pending.**
+
+### 6A - Spec audit
+
+- [x] 16 KiB PRG mirrored into `$C000`; 32 KiB direct; writes to `$8000-$FFFF` change nothing.
+- [x] 8 KiB PRG (*Galaxian*, NES 2.0 exponent size) mirrored four times (BUG-047).
+- [x] NROM-368: 48 KiB image, first 2 KiB ignored, the rest at `$4800-$FFFF` (BUG-045).
+- [x] Family BASIC PRG RAM: 2 or 4 KiB mirrored through `$6000-$7FFF`; none means open bus (BUG-046).
+- [x] iNES 1.0 images keep 8 KiB of PRG RAM (the wiki notes most emulators provide it; test ROMs report there).
+- [x] CHR: 8 KiB ROM is read-only; CHR RAM (homebrew) is writable.
+- [x] Mirroring from the header: horizontal, vertical, four-screen.
+- [x] No IRQ, audio or registers, so bus conflicts have no effect.
+- [ ] Family BASIC RAM write-protect switch: not modelled (no frontend control for it).
+- [ ] A 2/4 KiB battery RAM is saved as an 8 KiB `.sav` (first bytes used). Decide whether to match the chip size.
+
+### 6B - Tests
+
+- [x] Cartridge level: `nrom_128_mirrors_and_nrom_256_maps_both_halves`, `nrom_chr_rom_is_read_only_and_chr_ram_is_writable`,
+      `nrom_ines_1_has_8k_of_prg_ram`, `nrom_family_basic_ram_is_mirrored_through_the_window`,
+      `nrom_without_declared_prg_ram_leaves_the_window_floating`, `nrom_battery_flag_or_trainer_keeps_ram_despite_a_zero_size`,
+      `nrom_368_maps_47k_from_4800`, `nrom_accepts_the_8k_galaxian_prg_in_nes2_exponent_form`,
+      `unusable_exponent_rom_sizes_are_rejected_without_panicking`.
+- [x] Through `Nes`/`Bus`: `nrom_header_mirroring_reaches_the_ppu_through_the_bus`, `nrom_368_runs_code_below_8000`,
+      `nrom_absent_prg_ram_reads_open_bus_through_the_bus`.
+- [x] Mapper 0 is in the hostile-input sweep (3 PRG units there exercises NROM-368).
+- [x] `./scripts/run_rom_tests.sh`: 47 of 47 pass.
+
+### 6C - Game checks (files not in the repo)
+
+- [ ] *Super Mario Bros.*: status bar split steady while scrolling (sprite 0 hit).
+- [ ] *Donkey Kong*, *Excitebike*, *Ice Climber*: play the first levels with sound.
+- [ ] *Galaxian* (iNES overdump, or the 8 KiB NES 2.0 image).
+- [ ] A CHR RAM homebrew and `roms/pong.nes` in the window.
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+**Done when:** 6C is ticked and the open items in 6A are fixed or accepted.
 
 ## Phase 7 - UxROM (iNES 2, 180)
 

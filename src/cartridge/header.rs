@@ -4,8 +4,10 @@
 /// Everything the loader needs from the 16-byte header.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RomHeader {
-    pub prg_units: usize,
-    pub chr_units: usize,
+    /// PRG ROM size in bytes.
+    prg_bytes: usize,
+    /// CHR ROM size in bytes; 0 means the board has CHR RAM.
+    chr_bytes: usize,
     pub mapper: u16,
     pub submapper: u8,
     pub vertical: bool,
@@ -28,8 +30,6 @@ impl RomHeader {
             return Err("Not a valid iNES ROM".into());
         }
 
-        let mut prg_units = data[4] as usize;
-        let mut chr_units = data[5] as usize;
         let flags6 = data[6];
         let flags7 = data[7];
 
@@ -51,21 +51,26 @@ impl RomHeader {
         };
 
         // NES 2.0 extends the mapper number to 12 bits and the ROM
-        // sizes (non-exponent form) to 12 bits each.
+        // sizes to 12 bits of units, or to exponent-multiplier form.
+        let (mut prg_msb, mut chr_msb) = (0u8, 0u8);
         if nes2 {
             mapper |= ((data[8] & 0x0f) as u16) << 8;
-            // 0xF in a size nibble selects exponent-multiplier notation,
-            // which this loader does not implement; reading it as a
-            // plain unit count would silently map the wrong data.
-            if data[9] & 0x0f == 0x0f || data[9] >> 4 == 0x0f {
-                return Err("NES 2.0 exponent-notation ROM sizes are not supported".into());
-            }
-            prg_units |= ((data[9] & 0x0f) as usize) << 8;
-            chr_units |= ((data[9] >> 4) as usize) << 8;
+            prg_msb = data[9] & 0x0f;
+            chr_msb = data[9] >> 4;
         }
+        let prg_bytes = rom_bytes(data[4], prg_msb, 0x4000)?;
+        let chr_bytes = rom_bytes(data[5], chr_msb, 0x2000)?;
 
-        if prg_units == 0 {
+        if prg_bytes == 0 {
             return Err("ROM has no PRG data".into());
+        }
+        // Exponent notation can state any size. Only whole banks are
+        // usable, plus the 8 KiB PRG of an NROM board (Galaxian).
+        let prg_ok = prg_bytes % 0x4000 == 0 || (mapper == 0 && prg_bytes == 0x2000);
+        if !prg_ok || chr_bytes % 0x2000 != 0 {
+            return Err(format!(
+                "Unsupported ROM size: {prg_bytes} bytes of PRG, {chr_bytes} of CHR"
+            ));
         }
 
         // NES 2.0 states the CHR RAM size as 64 << n bytes.
@@ -97,8 +102,8 @@ impl RomHeader {
         };
 
         Ok(Self {
-            prg_units,
-            chr_units,
+            prg_bytes,
+            chr_bytes,
             mapper,
             submapper,
             vertical: flags6 & 1 != 0,
@@ -112,15 +117,30 @@ impl RomHeader {
     }
 
     pub fn prg_size(&self) -> usize {
-        self.prg_units * 16_384
+        self.prg_bytes
     }
 
     pub fn chr_size(&self) -> usize {
-        self.chr_units * 8_192
+        self.chr_bytes
     }
 
     /// Offset of the PRG data (after the header and optional trainer).
     pub fn prg_offset(&self) -> usize {
         16 + if self.trainer { 512 } else { 0 }
     }
+}
+
+/// Size of a ROM area from its header bytes. An `msb` nibble of `$F`
+/// selects NES 2.0 exponent-multiplier form, `2^E * (M * 2 + 1)` bytes with
+/// `lsb` = `EEEEEEMM`; otherwise the two form a count of `unit` bytes.
+fn rom_bytes(lsb: u8, msb: u8, unit: usize) -> Result<usize, String> {
+    if msb != 0x0f {
+        return Ok(((usize::from(msb) << 8) | usize::from(lsb)) * unit);
+    }
+    1usize
+        .checked_shl(u32::from(lsb >> 2))
+        .and_then(|size| size.checked_mul(usize::from(lsb & 3) * 2 + 1))
+        // Far beyond any cartridge, and safe to add offsets to.
+        .filter(|&size| size <= 1 << 28)
+        .ok_or_else(|| "ROM size in the header is too large".into())
 }

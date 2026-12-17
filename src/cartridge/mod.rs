@@ -115,7 +115,11 @@ impl Cartridge {
             chr_ram,
             chr_len: chr.len(),
             prg_len: prg.len(),
-            prg_ram_len: header.prg_ram_size,
+            // A battery or a trainer implies RAM even if the size says none.
+            prg_ram_len: match header.prg_ram_size {
+                0 if header.battery || header.trainer => 8 * 1024,
+                size => size,
+            },
         })?;
 
         let four_screen = header.four_screen;
@@ -214,8 +218,11 @@ impl Cartridge {
     pub fn cpu_read_driven(&self, addr: u16) -> Option<u8> {
         match addr {
             // $4020-$5FFF: only boards with readable expansion registers
-            // (MMC5) drive the bus here.
-            0x0000..=0x5fff => self.mapper.cpu_peek_ext(addr),
+            // (MMC5) or ROM down here (NROM-368) drive the bus.
+            0x0000..=0x5fff => self
+                .mapper
+                .cpu_peek_ext(addr)
+                .or_else(|| self.mapper.cpu_read_low_rom(&self.prg, addr)),
 
             // $6000-$7FFF: PRG RAM, or ROM on boards with a ROM window.
             0x6000..=0x7fff => {
@@ -253,7 +260,9 @@ impl Cartridge {
     /// handled first. `None` means the board leaves the bus floating.
     pub(crate) fn cpu_read_mut(&mut self, addr: u16) -> Option<u8> {
         if addr <= 0x5fff {
-            self.mapper.cpu_read_ext(addr)
+            self.mapper
+                .cpu_read_ext(addr)
+                .or_else(|| self.mapper.cpu_read_low_rom(&self.prg, addr))
         } else {
             self.cpu_read_driven(addr)
         }

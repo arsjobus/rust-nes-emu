@@ -161,7 +161,7 @@ pub fn default_chr_ram_size(mapper: u16) -> usize {
 pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String> {
     let vertical = info.vertical;
     let built: (MapperKind, Box<dyn Mapper>) = match info.mapper {
-        0 => (MapperKind::Nrom, Box::new(NromMapper::new())),
+        0 => (MapperKind::Nrom, Box::new(NromMapper::new(info))),
         1 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(info, false))),
         155 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(info, true))),
         2 => (MapperKind::Uxrom, Box::new(UxromMapper::new())),
@@ -317,6 +317,12 @@ pub trait Mapper {
     }
 
     // ---- optional: bus-level behaviour -------------------------------
+
+    /// PRG ROM mapped below `$6000` (NROM-368); `None` leaves the address
+    /// to whatever else decodes it.
+    fn cpu_read_low_rom(&self, _prg: &[u8], _addr: u16) -> Option<u8> {
+        None
+    }
 
     /// MMC1 ignores a write that follows another write on the very
     /// next CPU cycle, which is what the second write of a

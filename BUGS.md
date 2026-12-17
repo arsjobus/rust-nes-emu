@@ -348,3 +348,25 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 - **Not modelled on purpose:** the *Wario's Woods* flicker (an extra clock on the pre-render line on every other frame,
   caused by the M2 filter phase) and the MC-ACC chip (falling-edge clock with a /8 prescaler).
 
+
+### BUG-045: NROM-368 images read the wrong bytes
+
+- **Cause:** a 48 KiB mapper-0 image was read from its start at `$8000`, so the vectors came from the middle of the file
+  and nothing answered at `$4800-$7FFF`.
+- **Fix:** the image is mapped from `$4800` (its first 2 KiB are padding), through the new `Mapper::cpu_read_low_rom`
+  hook below `$6000`. Tests: `nrom_368_maps_47k_from_4800`, `nrom_368_runs_code_below_8000`.
+
+### BUG-046: NROM ignored the PRG RAM size in a NES 2.0 header
+
+- **Cause:** every mapper-0 cartridge had a flat 8 KiB at `$6000-$7FFF`, so 2/4 KiB Family BASIC RAM was not mirrored and
+  boards without RAM did not float the bus.
+- **Fix:** the declared size is used and mirrored. iNES 1.0, battery and trainer images still get RAM. Tests:
+  `nrom_family_basic_ram_is_mirrored_through_the_window`, `nrom_without_declared_prg_ram_leaves_the_window_floating`,
+  `nrom_absent_prg_ram_reads_open_bus_through_the_bus`.
+
+### BUG-047: NES 2.0 exponent-notation ROM sizes were rejected
+
+- **Cause:** the loader did not implement the form, which is how the 8 KiB *Galaxian* PRG is described.
+- **Fix:** `header.rs` decodes `2^E * (M * 2 + 1)`. Sizes must be whole banks (PRG 16 KiB, CHR 8 KiB), except an 8 KiB
+  PRG on mapper 0; anything else is an error. Tests: `nrom_accepts_the_8k_galaxian_prg_in_nes2_exponent_form`,
+  `unusable_exponent_rom_sizes_are_rejected_without_panicking`.
