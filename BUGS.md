@@ -35,6 +35,11 @@ Open issues found by the community ROM regression suite. Re-run `./scripts/run_r
 
 - `Cpu::reset`, `Nes::reset`, `Apu::reset`, `Ppu::reset` and `Bus::reset_timing` are `#[cfg(test)]`, so the shipped binary has no warm-reset path. The ROM harness uses them; the frontend does not.
 
+### OPEN-006: There is no second controller
+
+- `$4017` always reads 0 in bit 0 (`src/bus.rs`), so no game can see player 2. Affects every two-player game,
+  and possibly *Crazy Climber*'s controls. Found while auditing mapper 180; not a mapper fault.
+
 ### Limitations seen in the wider ROM collection (not bugs per the README's scope)
 
 - **PAL:** `pal_apu_tests` 01-03 pass and 04-11 fail (NTSC timing only).
@@ -370,3 +375,18 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 - **Fix:** `header.rs` decodes `2^E * (M * 2 + 1)`. Sizes must be whole banks (PRG 16 KiB, CHR 8 KiB), except an 8 KiB
   PRG on mapper 0; anything else is an error. Tests: `nrom_accepts_the_8k_galaxian_prg_in_nes2_exponent_form`,
   `unusable_exponent_rom_sizes_are_rejected_without_panicking`.
+
+### BUG-048: UxROM submapper 2 had no bus conflicts
+
+- **Cause:** mappers 2 and 180 ignored the NES 2.0 submapper, so a submapper 2 image, which declares AND-type bus
+  conflicts, got the written value unchanged.
+- **Fix:** `uxrom.rs` ANDs the value with the ROM byte at the written address for submapper 2. Submappers 0 and 1
+  are unchanged. Tests: `uxrom_submapper_2_ands_the_value_with_the_rom_byte`,
+  `uxrom_program_switches_banks_through_the_bus`.
+
+### BUG-049: UxROM always had 8 KiB of PRG RAM
+
+- **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none, where the
+  stock boards leave the bus floating (*Holy Mapperel* reported 8K PRG RAM).
+- **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
+  `uxrom_prg_ram_follows_the_header`, `uxrom_without_prg_ram_reads_open_bus_through_the_bus`.

@@ -2077,3 +2077,150 @@ fn unusable_exponent_rom_sizes_are_rejected_without_panicking() {
     huge[4] = 0xff; // 2^63 * 7 bytes
     assert!(load_image(&huge).is_err());
 }
+
+// ---- UxROM (mappers 2 and 180) --------------------------------------
+
+/// A NES 2.0 UxROM image with CHR RAM. Every byte of 16 KiB PRG bank `n`
+/// is `n`. `ram_shift` is header byte 10 (0: no PRG RAM, 7: 8 KiB).
+fn uxrom_image(mapper: u8, submapper: u8, prg_units: u8, ram_shift: u8) -> Vec<u8> {
+    let mut data = raw_ines(prg_units, 0, mapper << 4, (mapper & 0xf0) | 0x08);
+    data[8] = submapper << 4;
+    data[10] = ram_shift;
+    data[11] = 7; // 8 KiB of CHR RAM
+    for (bank, bytes) in data[16..].chunks_mut(0x4000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    data
+}
+
+#[test]
+fn uxrom_bank_select_matches_the_or_and_and_gate_circuits() {
+    // Wiki circuit: the register drives the upper address lines, except
+    // that 74HC32 (mapper 2) forces them high for $C000-$FFFF and 74HC08
+    // (mapper 180) forces them low for $8000-$BFFF.
+    for units in [2u8, 4, 8, 16, 32, 64, 128] {
+        let lines = units - 1;
+        let mut uxrom = make_cart(2, units, 0, false);
+        let mut inverted = make_cart(180, units, 0, false);
+        for value in 0..=255u8 {
+            uxrom.cpu_write(0x8000, value);
+            inverted.cpu_write(0x8000, value);
+            for offset in [0u16, 0x3fff] {
+                assert_eq!(uxrom.cpu_read(0x8000 + offset), value & lines);
+                assert_eq!(uxrom.cpu_read(0xc000 + offset), lines);
+                assert_eq!(inverted.cpu_read(0x8000 + offset), 0);
+                assert_eq!(inverted.cpu_read(0xc000 + offset), value & lines);
+            }
+        }
+    }
+}
+
+#[test]
+fn uxrom_powers_up_on_bank_0() {
+    let uxrom = make_cart(2, 8, 0, false);
+    assert_eq!((uxrom.cpu_read(0x8000), uxrom.cpu_read(0xc000)), (0, 7));
+    let inverted = make_cart(180, 8, 0, false);
+    assert_eq!(
+        (inverted.cpu_read(0x8000), inverted.cpu_read(0xc000)),
+        (0, 0)
+    );
+}
+
+#[test]
+fn uxrom_register_decodes_all_of_8000_to_ffff_and_nothing_below() {
+    let mut cart = make_cart(2, 8, 0, false);
+    for addr in [0x8000u16, 0x9abc, 0xc000, 0xffff] {
+        cart.cpu_write(addr, 3);
+        assert_eq!(cart.cpu_read(0x8000), 3, "${addr:04x}");
+        cart.cpu_write(addr, 0);
+    }
+    for addr in [0x4100u16, 0x5000, 0x6000, 0x7fff] {
+        cart.cpu_write(addr, 5);
+        assert_eq!(cart.cpu_read(0x8000), 0, "${addr:04x}");
+    }
+}
+
+#[test]
+fn uxrom_submapper_2_ands_the_value_with_the_rom_byte() {
+    for mapper in [2u8, 180] {
+        let mut cart = load_image(&uxrom_image(mapper, 2, 8, 0)).unwrap();
+        // The window that switches, and one that stays put.
+        let (switched, fixed, fixed_byte) = if mapper == 2 {
+            (0x8000u16, 0xc000u16, 7u8)
+        } else {
+            (0xc000, 0x8000, 0)
+        };
+        // Writing over the fixed bank ANDs with its bank number.
+        cart.cpu_write(fixed, 0xff);
+        assert_eq!(cart.cpu_read(switched), fixed_byte, "mapper {mapper}");
+        // Writing over the switched bank uses the bank mapped right now.
+        let mut cart = load_image(&uxrom_image(mapper, 2, 8, 0)).unwrap();
+        cart.cpu_write(switched, 5); // bank 0 is mapped: 5 & 0
+        assert_eq!(cart.cpu_read(switched), 0, "mapper {mapper}");
+    }
+}
+
+#[test]
+fn uxrom_submappers_0_and_1_have_no_bus_conflicts() {
+    for (mapper, window) in [(2u8, 0x8000u16), (180, 0xc000)] {
+        for submapper in [0, 1] {
+            let mut cart = load_image(&uxrom_image(mapper, submapper, 8, 0)).unwrap();
+            cart.cpu_write(window, 5); // the ROM byte there is 0
+            assert_eq!(cart.cpu_read(window), 5, "mapper {mapper}.{submapper}");
+        }
+    }
+}
+
+#[test]
+fn uxrom_chr_ram_is_one_fixed_8k_bank_and_chr_rom_is_read_only() {
+    for mapper in [2u8, 180] {
+        let mut cart = make_cart(mapper, 8, 0, false);
+        cart.chr_write(0x0000, 0x11);
+        cart.chr_write(0x1fff, 0x22);
+        cart.cpu_write(0x8000, 3);
+        assert_eq!((cart.chr_read(0), cart.chr_read(0x1fff)), (0x11, 0x22));
+
+        let mut rom = make_cart(mapper, 8, 1, false);
+        rom.chr_write(0, 0x99);
+        assert_eq!(rom.chr_read(0), 0);
+    }
+}
+
+#[test]
+fn uxrom_mirroring_is_fixed_by_the_header() {
+    for mapper in [2u8, 180] {
+        for (vertical, expected) in [
+            (false, super::Mirroring::Horizontal),
+            (true, super::Mirroring::Vertical),
+        ] {
+            let mut cart = make_cart(mapper, 4, 0, vertical);
+            cart.cpu_write(0x8000, 0xff);
+            assert_eq!(cart.mirroring, expected);
+        }
+    }
+}
+
+#[test]
+fn uxrom_prg_ram_follows_the_header() {
+    for mapper in [2u8, 180] {
+        // NES 2.0 with no PRG RAM: nothing drives $6000-$7FFF.
+        let mut none = load_image(&uxrom_image(mapper, 0, 4, 0)).unwrap();
+        none.cpu_write(0x6000, 0x5a);
+        assert_eq!(none.cpu_read_driven(0x6000), None, "mapper {mapper}");
+
+        // Declared 8 KiB (Alwa's Awakening).
+        let mut ram = load_image(&uxrom_image(mapper, 0, 4, 7)).unwrap();
+        ram.cpu_write(0x7fff, 0x5a);
+        assert_eq!(ram.cpu_read_driven(0x7fff), Some(0x5a));
+
+        // Declared 2 KiB repeats through the window.
+        let mut small = load_image(&uxrom_image(mapper, 0, 4, 5)).unwrap();
+        small.cpu_write(0x6000, 0x33);
+        assert_eq!(small.cpu_read(0x6800), 0x33);
+
+        // iNES 1.0 cannot say "none": keep the usual 8 KiB.
+        let mut ines = make_cart(mapper, 4, 0, false);
+        ines.cpu_write(0x6000, 0x44);
+        assert_eq!(ines.cpu_read_driven(0x6000), Some(0x44));
+    }
+}

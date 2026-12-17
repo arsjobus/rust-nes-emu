@@ -31,3 +31,21 @@ open("/tmp/alt.nes", "wb").write(d)
 ```
 
 then `ROM=/tmp/alt.nes FRAMES=2500 cargo test rom_harness -- --ignored --nocapture`.
+
+## Holy Mapperel (board tests)
+
+[Holy Mapperel](https://github.com/pinobatch/holy-mapperel) checks bank switching, CHR/PRG RAM and mirroring for
+many boards. It needs `cc65`, Python 3 and Pillow. In a clone of it:
+
+```sh
+mkdir -p obj/nes testroms
+make testroms/M1_P128K_C128K.nes   # this generates every board image
+```
+
+It reports on screen, so dump a frame. The harness then fails for lack of a `$6000` status, which is expected:
+
+```sh
+ROM=path/to/M2_P128K_CR8K_V.nes FRAMES=900 DUMP_PPM=/tmp/m2.ppm cargo test rom_harness -- --ignored
+```
+
+A detailed test result of `0000` means the board passed.

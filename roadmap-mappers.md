@@ -24,8 +24,8 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 4 | MMC1 (1, 155) | audit, fixes and tests done; waiting for ROM verification (Shinsenden, Dr. Mario, an SXROM/SZROM game) |
 | 5 | **MMC3 family (4, 118, 119, 206)** | IRQ timing, revisions, MMC6, TQROM, 8x16 A12 done; open: game checks, 4 KiB-sprite edge cases, mappers 118/206 audit items |
 | 6 | NROM (0) | audit, fixes and tests done; open: game checks |
-| 7 | UxROM (2, 180) | **next to pick up** |
-| 8 | CNROM (3) | not started |
+| 7 | UxROM (2, 180) | audit, fixes, tests and test ROM done; open: game checks |
+| 8 | CNROM (3) | **next to pick up** |
 | 9 | AxROM (7) | not started |
 | 10 | GxROM (66) | not started |
 | 11 | Color Dreams (11) | not started |
@@ -82,9 +82,9 @@ bus in front of the cartridge went unnoticed.
 - [x] NES 2.0 exponent-multiplier ROM sizes (whole banks, plus 8 KiB PRG on NROM; BUG-047).
 - [ ] ROM loader: non-power-of-two PRG/CHR sizes, remaining NES 2.0 size fields, PRG-RAM/CHR-RAM/battery sizes
       taken from the header, trainer, and clear errors for unsupported variants (also in `ROADMAP.md`).
-- [ ] Bus conflicts: `ROADMAP.md` ticks "CNROM ... bus-conflict behavior where required", but only
-      BNROM (submapper 2) models them. Decide a policy (NES 2.0 submapper when present, a stated default
-      for iNES 1.0) and apply it per board in the phases below.
+- [x] Bus-conflict policy: NES 2.0 submapper 2 means AND-type conflicts; submapper 0, 1 and iNES 1.0 mean none.
+      Applied to BNROM and UxROM.
+- [ ] Apply that policy to CNROM (`ROADMAP.md` already claims it), AxROM, GxROM and Color Dreams in their phases.
 - [ ] CI runs `cargo test` (mapper sweep and bus tests) and `./scripts/run_rom_tests.sh`.
 
 ---
@@ -430,10 +430,53 @@ Status: **audit, fixes and tests done; game checks pending.**
 
 ## Phase 7 - UxROM (iNES 2, 180)
 
-- [ ] Bank register width (3 bits UNROM, 4 bits UOROM) and wrap on small ROMs; `$C000` fixed (2) / `$8000` fixed (180).
-- [ ] Bus conflicts: check what the NES 2.0 submapper rules say and implement per the Phase 0 policy.
-- [ ] CHR RAM 8 KiB; mirroring from the header.
-- [ ] Games: one mapper-2 and one mapper-180 title.
+Spec: <https://www.nesdev.org/wiki/UxROM>, <https://www.nesdev.org/wiki/INES_Mapper_180>,
+[NES 2.0 submappers](https://www.nesdev.org/wiki/NES_2.0_submappers#002.2C_003.2C_007:_UxROM.2C_CNROM.2C_AxROM),
+[Bus conflict](https://www.nesdev.org/wiki/Bus_conflict). Code: `uxrom.rs`.
+Status: **audit, fixes, tests and test ROM done; game checks pending.**
+
+### 7A - Spec audit
+
+- [x] `$8000-$BFFF` switchable and `$C000-$FFFF` fixed to the last bank (mapper 2); first bank fixed at `$8000` and
+      `$C000` switchable (mapper 180).
+- [x] One register anywhere in `$8000-$FFFF`. UNROM wires 3 bits and UOROM 4; all 8 are kept (4 MiB boards) and the
+      ROM size wraps the number.
+- [x] Bus conflicts: submapper 2 ANDs the value with the ROM byte; submappers 0 and 1 have none. The submapper page
+      suggests enforcing them for submapper 0; we deliberately do not (UxROM page: emulators usually leave them out),
+      so compatible boards and old homebrew keep working.
+- [x] CHR is one unbanked 8 KiB (RAM on real boards); mirroring comes from the header.
+- [x] PRG RAM only when the header declares it (*Alwa's Awakening*); iNES 1.0 images keep 8 KiB.
+- [x] No IRQ or audio. Power-up bank is 0 (hardware: unspecified); `Nes::reset` leaves the register alone.
+- [ ] A PRG size that is not a power of two wraps by modulo, not by address lines. No known cartridge needs more.
+
+### 7B - Bugs found and fixed
+
+- [x] **BUG-048** submapper 2 bus conflicts were ignored.
+- [x] **BUG-049** a NES 2.0 header with no PRG RAM still got 8 KiB at `$6000-$7FFF`.
+
+### 7C - Tests
+
+- [x] Cartridge level: `uxrom_bank_select_matches_the_or_and_and_gate_circuits` (all 256 values, 2-128 banks),
+      `uxrom_powers_up_on_bank_0`, `uxrom_register_decodes_all_of_8000_to_ffff_and_nothing_below`,
+      `uxrom_submapper_2_ands_the_value_with_the_rom_byte`, `uxrom_submappers_0_and_1_have_no_bus_conflicts`,
+      `uxrom_chr_ram_is_one_fixed_8k_bank_and_chr_rom_is_read_only`, `uxrom_mirroring_is_fixed_by_the_header`,
+      `uxrom_prg_ram_follows_the_header`.
+- [x] Through `Nes`/`Bus`: `uxrom_program_switches_banks_through_the_bus`,
+      `uxrom_without_prg_ram_reads_open_bus_through_the_bus`, `warm_reset_keeps_the_uxrom_bank`.
+- [x] Mappers 2 and 180 are in the hostile-input sweep.
+- [x] *Holy Mapperel* `M2_P128K_CR8K_V` and `M180_P128K_CR8K_H`, as built and patched to submapper 2: detailed
+      result `0000`, CHR RAM OK (build steps in `tests/README.md`).
+- [x] `./scripts/run_rom_tests.sh`: 47 of 47 pass.
+
+### 7D - Game checks (files not in the repo)
+
+- [ ] *Mega Man*, *Castlevania*, *Contra*: first two levels, watching CHR RAM graphics after room transitions.
+- [ ] A UOROM (256 KiB) title, and a 512 KiB homebrew such as *Battle Kid 2* if available.
+- [ ] *Alwa's Awakening*: save, quit, reload.
+- [ ] *Crazy Climber* (180): boot and title screen. Full play may need controller 2 (`BUGS.md` OPEN-006).
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+**Done when:** 7D is ticked.
 
 ## Phase 8 - CNROM (iNES 3)
 
@@ -495,6 +538,7 @@ Status: **audit, fixes and tests done; game checks pending.**
 Each needs a spec audit, tests and ROM check before it is added to `SUPPORTED`; prioritise by requested games.
 
 - [ ] 10 (MMC4)
+- [ ] 94 (UN1ROM, *Senjou no Ookami*: UxROM with the bank bits in D4-D2)
 - [ ] MMC3 relatives: 37, 47, 48, 74, 191, 192, 194, 195, 245; MC-ACC (submapper 3)
 - [ ] 22 (the `m22chrbankingtest` ROM in `BUGS.md` stops with "Unsupported mapper 22")
 - [ ] 21 / 23 / 25 (VRC2/VRC4)

@@ -492,3 +492,64 @@ fn nrom_absent_prg_ram_reads_open_bus_through_the_bus() {
     let _ = nes.bus.read(0x0000);
     assert_eq!(nes.bus.read(0x6000), 0xc3);
 }
+
+/// A mapper 2.2 image whose fixed bank walks banks 0-6 through a bus
+/// conflict table, then writes a value the ROM disagrees with.
+fn uxrom_conflict_image() -> Vec<u8> {
+    let code = [
+        0xa2, 0x00, // LDX #0
+        0x8a, // TXA
+        0x9d, 0x00, 0xc1, // STA $C100,X   ; ROM holds X there
+        0xad, 0x00, 0x80, // LDA $8000
+        0x9d, 0x00, 0x03, // STA $0300,X
+        0xe8, // INX
+        0xe0, 0x07, // CPX #7
+        0xd0, 0xf1, // BNE $C002
+        0xa9, 0x05, // LDA #5
+        0x8d, 0x03, 0xc1, // STA $C103     ; 5 & 3 = 1
+        0xad, 0x00, 0x80, // LDA $8000
+        0x85, 0x10, // STA $10
+        0x4c, 0x1b, 0xc0, // JMP *
+    ];
+    let mut data = raw_ines(8, 0, 0x20, 0x08);
+    data[8] = 2 << 4;
+    data[11] = 7;
+    for (bank, bytes) in data[16..].chunks_mut(0x4000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    let last = 16 + 7 * 0x4000;
+    data[last..last + code.len()].copy_from_slice(&code);
+    for i in 0..8 {
+        data[last + 0x100 + i] = i as u8;
+    }
+    data[last + 0x3ffc..last + 0x3ffe].copy_from_slice(&0xc000u16.to_le_bytes());
+    data
+}
+
+#[test]
+fn uxrom_program_switches_banks_through_the_bus() {
+    let mut nes = Nes::new(load_image(&uxrom_conflict_image()).unwrap());
+    nes.run_frame();
+    assert_eq!(nes.bus.ram[0x300..0x307], [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(nes.bus.ram[0x10], 1);
+}
+
+#[test]
+fn uxrom_without_prg_ram_reads_open_bus_through_the_bus() {
+    let mut data = raw_ines(4, 0, 0x20, 0x08);
+    data[11] = 7;
+    let mut nes = Nes::new(load_image(&data).unwrap());
+    nes.bus.write(0x6000, 0x11);
+    nes.bus.write(0x0000, 0xa7); // last value on the data bus
+    assert_eq!(nes.bus.read(0x6000), 0xa7);
+}
+
+#[test]
+fn warm_reset_keeps_the_uxrom_bank() {
+    for (mapper, window) in [(2u8, 0x8000u16), (180, 0xc000)] {
+        let mut nes = Nes::new(make_cart(mapper, 8, 0, false));
+        nes.bus.write(0x8000, 3);
+        nes.reset();
+        assert_eq!(nes.bus.read(window), 3, "mapper {mapper}");
+    }
+}

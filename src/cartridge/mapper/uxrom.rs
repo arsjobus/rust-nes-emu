@@ -1,104 +1,84 @@
-//! Mapper 2 (UxROM) and mapper 180 (UxROM with the banks swapped).
+//! Mapper 2 (UxROM: UNROM, UOROM and compatibles) and mapper 180 (the same
+//! board with a 74HC08 AND gate in place of the 74HC32 OR gate).
+//!
+//! | CPU window    | mapper 2       | mapper 180 (*Crazy Climber*) |
+//! |---------------|----------------|------------------------------|
+//! | `$8000-$BFFF` | switchable     | fixed to the first bank      |
+//! | `$C000-$FFFF` | fixed to last  | switchable                   |
+//!
+//! Any write to `$8000-$FFFF` loads the bank register. All eight bits are
+//! kept (oversize boards reach 4 MiB); the ROM size wraps the number, which
+//! matches unconnected address lines on power-of-two images. NES 2.0
+//! submapper 2 has AND-type bus conflicts; submappers 0 and 1 have none here
+//! (the wiki notes that emulators usually leave them out for iNES mapper 2,
+//! so that compatible boards and old homebrew keep working).
+//!
+//! CHR is one fixed 8 KiB bank and mirroring is set by the header. The stock
+//! boards have no PRG RAM, but a few carts add some at `$6000-$7FFF`: it is
+//! present when the header declares it (iNES 1.0 images always get 8 KiB).
+//!
+//! <https://www.nesdev.org/wiki/UxROM>,
+//! <https://www.nesdev.org/wiki/INES_Mapper_180>
 
-use super::Mapper;
 use super::banking::{chr_fixed_io, prg_read};
+use super::{BoardInfo, Mapper};
 
-// ============================================================
-// Mapper 2 - UxROM
-// ============================================================
-//
-// CPU address space:
-//
-//   $8000-$BFFF -> switchable 16 KiB PRG bank
-//   $C000-$FFFF -> fixed to the final 16 KiB PRG bank
-//
-// Writing to $8000-$FFFF selects the bank mapped at $8000.
-//
-// CHR is normally 8 KiB and is not bank-switched by UxROM.
-// If the cartridge has CHR RAM, writes are allowed.
-//
+const PRG_BANK: usize = 0x4000;
 
 pub struct UxromMapper {
-    bank_select: u8,
+    bank: u8,
+    /// Mapper 180: `$C000` switches and `$8000` is fixed.
+    inverted: bool,
+    bus_conflicts: bool,
+    /// Bytes of PRG RAM visible at `$6000-$7FFF`, 0 for none.
+    ram_len: usize,
 }
 
 impl UxromMapper {
-    pub fn new() -> Self {
-        Self { bank_select: 0 }
+    pub fn new(info: &BoardInfo, inverted: bool) -> Self {
+        Self {
+            bank: 0,
+            inverted,
+            bus_conflicts: info.submapper == 2,
+            ram_len: info.prg_ram_len.min(0x2000),
+        }
+    }
+
+    /// The 16 KiB bank mapped at `addr` (`$8000-$FFFF`).
+    fn bank_at(&self, prg: &[u8], addr: u16) -> usize {
+        let high = addr >= 0xc000;
+        if high == self.inverted {
+            usize::from(self.bank)
+        } else if self.inverted {
+            0
+        } else {
+            (prg.len() / PRG_BANK).saturating_sub(1)
+        }
     }
 }
 
 impl Mapper for UxromMapper {
     fn cpu_read(&self, prg: &[u8], addr: u16) -> u8 {
-        // Real UxROM boards have at least two 16 KiB banks; a trimmed
-        // dump with a single bank must not panic the emulator.
-        let bank_count = (prg.len() / 0x4000).max(1);
-
-        let index = if addr < 0xc000 {
-            // $8000-$BFFF:
-            // switchable PRG bank
-            let bank = (self.bank_select as usize) % bank_count;
-
-            bank * 0x4000 + (addr as usize - 0x8000)
-        } else {
-            // $C000-$FFFF:
-            // fixed to the final PRG bank
-            let bank = bank_count - 1;
-
-            bank * 0x4000 + (addr as usize - 0xc000)
-        };
-
-        prg[index]
+        prg_read(prg, PRG_BANK, self.bank_at(prg, addr), addr)
     }
 
-    fn cpu_write(&mut self, _prg: &[u8], addr: u16, value: u8) {
+    fn cpu_write(&mut self, prg: &[u8], addr: u16, value: u8) {
         if addr >= 0x8000 {
-            // UxROM uses the written value to select
-            // the PRG bank mapped at $8000-$BFFF.
-            //
-            // The actual number of bank-select bits depends
-            // on the cartridge, so the read path masks the
-            // value against the available bank count.
-            self.bank_select = value;
+            self.bank = if self.bus_conflicts {
+                value & self.cpu_read(prg, addr)
+            } else {
+                value
+            };
         }
     }
 
-    fn chr_read(&self, chr: &[u8], addr: u16) -> u8 {
-        chr[(addr as usize) % chr.len()]
+    fn prg_ram_enabled(&self) -> bool {
+        self.ram_len > 0
     }
 
-    fn chr_write(&mut self, chr: &mut [u8], addr: u16, value: u8, chr_ram: bool) {
-        if !chr_ram {
-            return;
-        }
-
-        let index = (addr as usize) % chr.len();
-
-        chr[index] = value;
+    fn cpu_ram_index(&self, addr: u16) -> usize {
+        usize::from(addr - 0x6000) % self.ram_len.max(1)
     }
-}
 
-/// Mapper 180 - UxROM with the banks swapped: first bank fixed at
-/// $8000, $C000 switchable (Crazy Climber).
-pub struct Uxrom180Mapper {
-    bank: u8,
-}
-
-impl Uxrom180Mapper {
-    pub fn new() -> Self {
-        Self { bank: 0 }
-    }
-}
-
-impl Mapper for Uxrom180Mapper {
-    fn cpu_read(&self, prg: &[u8], addr: u16) -> u8 {
-        let bank = if addr < 0xc000 { 0 } else { self.bank as usize };
-        prg_read(prg, 0x4000, bank, addr)
-    }
-    fn cpu_write(&mut self, _prg: &[u8], addr: u16, value: u8) {
-        if addr >= 0x8000 {
-            self.bank = value;
-        }
-    }
     chr_fixed_io!();
 }

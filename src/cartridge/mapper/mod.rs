@@ -58,7 +58,7 @@ pub use mmc3::Mmc3Mapper;
 pub use mmc5::Mmc5Mapper;
 pub use nina03::Nina03Mapper;
 pub use nrom::NromMapper;
-pub use uxrom::{Uxrom180Mapper, UxromMapper};
+pub use uxrom::UxromMapper;
 
 use super::Mirroring;
 
@@ -164,7 +164,7 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
         0 => (MapperKind::Nrom, Box::new(NromMapper::new(info))),
         1 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(info, false))),
         155 => (MapperKind::Mmc1, Box::new(Mmc1Mapper::new(info, true))),
-        2 => (MapperKind::Uxrom, Box::new(UxromMapper::new())),
+        2 => (MapperKind::Uxrom, Box::new(UxromMapper::new(info, false))),
         3 => (MapperKind::Cnrom, Box::new(CnromMapper::new())),
         4 => (MapperKind::Mmc3, Box::new(Mmc3Mapper::for_board(info))),
         5 => (MapperKind::Mmc5, Box::new(Mmc5Mapper::new(vertical))),
@@ -187,7 +187,7 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
             Box::new(Mmc3Mapper::tqrom(vertical).with_prg_ram(info.prg_ram_len > 0)),
         ),
         140 => (MapperKind::Jaleco140, Box::new(Mapper140::new())),
-        180 => (MapperKind::Uxrom180, Box::new(Uxrom180Mapper::new())),
+        180 => (MapperKind::Uxrom180, Box::new(UxromMapper::new(info, true))),
         206 => (
             MapperKind::Namco108,
             Box::new(Mmc3Mapper::namco108(vertical).with_prg_ram(info.prg_ram_len > 0)),
