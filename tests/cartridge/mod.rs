@@ -2378,3 +2378,110 @@ fn cnrom_mirroring_is_fixed_by_the_header() {
         }
     }
 }
+
+/// A NES 2.0 mapper 7 image. Each 32 KiB bank is filled with its number.
+fn axrom_image(submapper: u8, banks: u8, ram_shift: u8) -> Vec<u8> {
+    let mut data = raw_ines(banks * 2, 0, 0x70, 0x08);
+    data[8] = submapper << 4;
+    data[10] = ram_shift;
+    data[11] = 7; // 8 KiB CHR RAM
+    for (bank, bytes) in data[16..].chunks_mut(0x8000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    data
+}
+
+#[test]
+fn axrom_register_picks_the_bank_and_the_nametable_page() {
+    for banks in [1u8, 2, 4, 8, 16] {
+        let mut cart = load_image(&axrom_image(0, banks, 0)).unwrap();
+        for value in 0..=255u8 {
+            cart.cpu_write(0x8000, value);
+            let bank = (value & 0x0f) % banks;
+            assert_eq!(cart.cpu_read(0x8000), bank, "{banks} banks, {value:#04x}");
+            assert_eq!(cart.cpu_read(0xffff), bank, "{banks} banks, {value:#04x}");
+            let page = if value & 0x10 == 0 {
+                super::Mirroring::OneScreenLower
+            } else {
+                super::Mirroring::OneScreenUpper
+            };
+            assert_eq!(cart.mirroring, page, "{value:#04x}");
+        }
+    }
+}
+
+#[test]
+fn axrom_powers_up_on_bank_0_and_the_lower_page_whatever_the_header_mirroring() {
+    for vertical in [false, true] {
+        let cart = make_cart(7, 8, 0, vertical);
+        assert_eq!(cart.cpu_read(0x8000), 0);
+        assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+    }
+}
+
+#[test]
+fn axrom_register_decodes_all_of_8000_to_ffff_and_nothing_below() {
+    let mut cart = load_image(&axrom_image(0, 8, 0)).unwrap();
+    for addr in [0x8000u16, 0x9abc, 0xc000, 0xffff] {
+        cart.cpu_write(0x8000, 0);
+        cart.cpu_write(addr, 3);
+        assert_eq!(cart.cpu_read(0x8000), 3, "{addr:#06x}");
+    }
+    for addr in [0x4100u16, 0x5fff, 0x6000, 0x7fff] {
+        cart.cpu_write(addr, 5);
+        assert_eq!(cart.cpu_read(0x8000), 3, "{addr:#06x}");
+    }
+}
+
+#[test]
+fn axrom_submapper_2_ands_the_value_with_the_rom_byte() {
+    let mut data = axrom_image(2, 8, 0);
+    data[16] = 0xff; // bank 0, $8000
+    data[17] = 0x02; // bank 0, $8001
+    let mut cart = load_image(&data).unwrap();
+
+    cart.cpu_write(0x8001, 0x17); // 0x17 & 0x02 = bank 2, lower page
+    assert_eq!(cart.cpu_read(0x9000), 2);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+
+    // The ROM byte comes from the bank mapped now: bank 2 holds 2s.
+    cart.cpu_write(0x9000, 0x1f);
+    assert_eq!(cart.cpu_read(0x9000), 2);
+}
+
+#[test]
+fn axrom_submappers_0_and_1_have_no_bus_conflicts() {
+    for submapper in [0u8, 1] {
+        let mut cart = load_image(&axrom_image(submapper, 8, 0)).unwrap();
+        cart.cpu_write(0x8000, 0x15); // bank 0 reads as 0 everywhere
+        assert_eq!(cart.cpu_read(0x8000), 5);
+        assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
+    }
+}
+
+#[test]
+fn axrom_chr_ram_is_one_fixed_8k_bank() {
+    let mut cart = load_image(&axrom_image(0, 8, 0)).unwrap();
+    cart.chr_write(0x0000, 0x11);
+    cart.chr_write(0x1fff, 0x22);
+    for value in [0x00u8, 0x07, 0x10, 0xff] {
+        cart.cpu_write(0x8000, value);
+        assert_eq!((cart.chr_read(0x0000), cart.chr_read(0x1fff)), (0x11, 0x22));
+    }
+}
+
+#[test]
+fn axrom_prg_ram_follows_the_header() {
+    let mut none = load_image(&axrom_image(0, 4, 0)).unwrap();
+    none.cpu_write(0x6000, 0x5a);
+    assert_eq!(none.cpu_read_driven(0x6000), None);
+
+    let mut ram = load_image(&axrom_image(0, 4, 7)).unwrap(); // 8 KiB
+    ram.cpu_write(0x7fff, 0x5a);
+    assert_eq!(ram.cpu_read_driven(0x7fff), Some(0x5a));
+
+    // iNES 1.0 cannot say, so it keeps 8 KiB.
+    let mut ines = make_cart(7, 8, 0, false);
+    ines.cpu_write(0x6000, 0xa5);
+    assert_eq!(ines.cpu_read_driven(0x6000), Some(0xa5));
+}

@@ -168,7 +168,7 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
         3 => (MapperKind::Cnrom, Box::new(CnromMapper::new(info))),
         4 => (MapperKind::Mmc3, Box::new(Mmc3Mapper::for_board(info))),
         5 => (MapperKind::Mmc5, Box::new(Mmc5Mapper::new(vertical))),
-        7 => (MapperKind::Axrom, Box::new(AxromMapper::new())),
+        7 => (MapperKind::Axrom, Box::new(AxromMapper::new(info))),
         9 => (MapperKind::Mmc2, Box::new(Mmc2Mapper::new(vertical))),
         11 => (MapperKind::ColorDreams, Box::new(ColorDreamsMapper::new())),
         28 => (MapperKind::Action53, Box::new(Action53Mapper::new())),

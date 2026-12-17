@@ -26,8 +26,8 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 6 | NROM (0) | audit, fixes and tests done; open: game checks |
 | 7 | UxROM (2, 180) | audit, fixes, tests and test ROM done; open: game checks |
 | 8 | CNROM (3) | audit, fixes, tests and test ROM done; open: game checks |
-| 9 | AxROM (7) | **next to pick up** |
-| 10 | GxROM (66) | not started |
+| 9 | AxROM (7) | audit, fixes, tests and test ROM done; open: game checks |
+| 10 | GxROM (66) | **next to pick up** |
 | 11 | Color Dreams (11) | not started |
 | 12 | Camerica / Codemasters (71) | not started |
 | 13 | NINA-03 / NINA-06 (79) | not started |
@@ -85,7 +85,8 @@ bus in front of the cartridge went unnoticed.
 - [x] Bus-conflict policy: NES 2.0 submapper 2 means AND-type conflicts; submapper 0, 1 and iNES 1.0 mean none.
       Applied to BNROM and UxROM.
 - [x] CNROM has its own policy (Phase 8): conflicts unless submapper 1, because a licensed game needs them.
-- [ ] Decide the policy for AxROM, GxROM and Color Dreams in their phases.
+- [x] AxROM (Phase 9): conflicts only for submapper 2.
+- [ ] Decide the policy for GxROM and Color Dreams in their phases.
 - [ ] Mapper writes are not synced to the PPU dot (`$2000-$3FFF` accesses are). Left alone on purpose: the renderer
       draws a whole line at dot 0, so syncing would delay a CHR or PRG switch early in a line by one line. Revisit
       with a dot-level renderer.
@@ -532,14 +533,50 @@ Status: **audit, fixes, tests and test ROM done; game checks pending.**
 
 ## Phase 9 - AxROM (iNES 7)
 
-Spec: <https://www.nesdev.org/wiki/AxROM>. Code: `axrom.rs`.
+Spec: <https://www.nesdev.org/wiki/AxROM>,
+[NES 2.0 submappers](https://www.nesdev.org/wiki/NES_2.0_submappers#002,_003,_007:_UxROM,_CNROM,_AxROM),
+[Bus conflict](https://www.nesdev.org/wiki/Bus_conflict). Code: `axrom.rs`.
+Status: **audit, fixes, tests and test ROM done; game checks pending.**
 
-- [ ] `README.md` marks it "partial": find out what is missing and either finish it or remove the marker.
-- [ ] Audit the PRG bank width (the code keeps 3 bits) and bit 4 (one-screen page).
-- [ ] Bus conflicts per board (AMROM / ANROM / AOROM) and submapper; the code has none.
-- [ ] PRG RAM: the code always exposes 8 KiB; follow the header.
-- [ ] Unit tests, through-the-bus test, *Holy Mapperel* M7 images.
-- [ ] Games with timing-sensitive rendering as sanity checks.
+### 9A - Spec audit
+
+- [x] One register anywhere in `$8000-$FFFF`: bits 0-3 pick the 32 KiB PRG bank, bit 4 the nametable page. Real
+      boards reach 256 KiB; bit 3 is for 512 KiB hacks and wraps away on smaller images.
+- [x] One-screen mirroring at all times; the header mirroring bit has no effect.
+- [x] Bus conflicts: submapper 2 ANDs the value with the ROM byte; submappers 0 and 1 have none (*Double Dare* and
+      *Wheel of Fortune* glitch with conflicts).
+- [x] CHR is one fixed 8 KiB bank of RAM.
+- [x] No PRG RAM on the boards: present only when the header declares it (iNES 1.0 images keep 8 KiB).
+- [x] No IRQ or audio. Power-up bank 0, lower page (hardware: unspecified); `Nes::reset` leaves the register alone.
+- [x] README "partial" marker removed.
+- [ ] A header with the four-screen flag set still overrides the one-screen page. AxROM has no cartridge VRAM, so such
+      a header is wrong; decide whether the loader should ignore the flag for mapper 7.
+- [ ] Mid-frame page switches take effect per scanline, because the renderer draws a whole line at dot 0 (see Phase 0).
+
+### 9B - Bugs found and fixed
+
+- [x] **BUG-052** submapper 2 bus conflicts were ignored.
+- [x] **BUG-053** only 3 bank bits were kept, so half of a 512 KiB image was unreachable.
+- [x] **BUG-054** a header with no PRG RAM still got 8 KiB at `$6000-$7FFF`.
+
+### 9C - Tests
+
+- [x] Cartridge level: the `axrom_*` tests in `tests/cartridge/mod.rs` (all 256 register values on 1-16 banks,
+      power-up, register decode, bus conflicts per submapper, CHR RAM, PRG RAM).
+- [x] Through `Nes`/`Bus`: `axrom_program_switches_banks_and_nametable_pages_through_the_bus`,
+      `axrom_without_prg_ram_reads_open_bus_through_the_bus`, `warm_reset_keeps_the_axrom_register`.
+- [x] Mapper 7 is in the hostile-input sweep.
+- [x] *Holy Mapperel* `M7_P128K_CR8K`, as built and patched to submapper 2: detected as ANROM, detailed result
+      `0000`, CHR RAM OK. Before the fix it also reported 8K PRG RAM.
+
+### 9D - Game checks (files not in the repo)
+
+- [ ] *Battletoads*: levels 1 and 2 (timing-sensitive: sprite 0 hit and mid-frame tricks).
+- [ ] *Wizards & Warriors*, *R.C. Pro-Am*, *Marble Madness*: first levels, watching for flicker at status bars.
+- [ ] *Double Dare* or *Wheel of Fortune*: no glitches (no bus conflicts).
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+**Done when:** 9D is ticked and the open items in 9A are fixed or accepted.
 
 ## Phase 10 - GxROM (iNES 66)
 

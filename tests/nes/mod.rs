@@ -617,3 +617,62 @@ fn warm_reset_keeps_the_cnrom_bank() {
     nes.reset();
     assert_eq!(nes.bus.ppu.cart.chr_read(0), 4);
 }
+
+/// A mapper 7.2 image with the same program in all four 32 KiB banks, as a
+/// real AxROM game needs: the whole CPU window switches at once. It puts a
+/// marker in each nametable page, reads both back through another nametable,
+/// then visits bank 3 and records the bank byte.
+fn axrom_program_image() -> Vec<u8> {
+    let code = [
+        0x78, // SEI
+        0xa9, 0x00, 0x8d, 0x00, 0x81, // lower page   (STA $8100 holds $FF)
+        0xa9, 0x20, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // $2000
+        0xa9, 0xaa, 0x8d, 0x07, 0x20, // marker A
+        0xa9, 0x10, 0x8d, 0x00, 0x81, // upper page
+        0xa9, 0x20, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // $2000
+        0xa9, 0xbb, 0x8d, 0x07, 0x20, // marker B
+        0xa9, 0x2c, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // $2C00
+        0xad, 0x07, 0x20, 0xad, 0x07, 0x20, 0x8d, 0x00, 0x03, // STA $0300
+        0xa9, 0x00, 0x8d, 0x00, 0x81, // lower page
+        0xa9, 0x2c, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // $2C00
+        0xad, 0x07, 0x20, 0xad, 0x07, 0x20, 0x8d, 0x01, 0x03, // STA $0301
+        0xa9, 0x03, 0x8d, 0x00, 0x81, // bank 3
+        0xad, 0x00, 0x90, 0x8d, 0x02, 0x03, // LDA $9000, STA $0302
+    ];
+    let mut data = raw_ines(8, 0, 0x70, 0x08);
+    data[8] = 2 << 4;
+    data[11] = 7;
+    for (bank, bytes) in data[16..].chunks_mut(0x8000).enumerate() {
+        bytes.fill(0xff);
+        bytes[..code.len()].copy_from_slice(&code);
+        let end = 0x8000 + code.len() as u16;
+        bytes[code.len()] = 0x4c; // JMP *
+        bytes[code.len() + 1..code.len() + 3].copy_from_slice(&end.to_le_bytes());
+        bytes[0x1000] = 0xd0 + bank as u8;
+        bytes[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn axrom_program_switches_banks_and_nametable_pages_through_the_bus() {
+    let mut nes = Nes::new(load_image(&axrom_program_image()).unwrap());
+    nes.run_frame();
+    assert_eq!(nes.bus.ram[0x300..0x303], [0xbb, 0xaa, 0xd3]);
+}
+
+#[test]
+fn axrom_without_prg_ram_reads_open_bus_through_the_bus() {
+    let mut nes = Nes::new(load_image(&axrom_program_image()).unwrap());
+    nes.bus.write(0x6000, 0x11);
+    nes.bus.write(0x0000, 0xa7); // last value on the data bus
+    assert_eq!(nes.bus.read(0x6000), 0xa7);
+}
+
+#[test]
+fn warm_reset_keeps_the_axrom_register() {
+    let mut nes = Nes::new(load_image(&axrom_program_image()).unwrap());
+    nes.bus.write(0x8100, 0x12); // bank 2, upper page
+    nes.reset();
+    assert_eq!(nes.bus.read(0x9000), 0xd2);
+}

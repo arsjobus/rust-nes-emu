@@ -48,7 +48,7 @@ Games which have mappers as:
 - Mapper 5 (MMC5) - PRG/CHR banking, ExRAM and fill nametables, extended attributes,
   vertical split, scanline IRQs, multiplier, PRG RAM protection, and expansion audio
   (scanline features follow the emulator's scanline-level PPU timing)
-- Mapper 7 [partial] (AxROM)
+- Mapper 7 (AxROM; bus conflicts for NES 2.0 submapper 2)
 - Mapper 9 (MMC2)
 - Mapper 66 (GxROM)
 - Mapper 11 (Color Dreams)

@@ -405,3 +405,23 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 - **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none or 2 KiB.
 - **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
   `cnrom_prg_ram_follows_the_header`, `cnrom_without_prg_ram_reads_open_bus_through_the_bus`.
+
+### BUG-052: AxROM submapper 2 had no bus conflicts
+
+- **Cause:** mapper 7 ignored the NES 2.0 submapper.
+- **Fix:** `axrom.rs` ANDs the value with the ROM byte at the written address for submapper 2 only. Test:
+  `axrom_submapper_2_ands_the_value_with_the_rom_byte`.
+
+### BUG-053: AxROM kept only three PRG bank bits
+
+- **Cause:** the bank was `register & 0x07`, so banks 8-15 of a 512 KiB hack or homebrew were unreachable.
+- **Fix:** four bits; the ROM size wraps smaller images as before. Test:
+  `axrom_register_picks_the_bank_and_the_nametable_page`.
+
+### BUG-054: AxROM always had 8 KiB of PRG RAM
+
+- **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none (*Holy Mapperel*
+  reported 8K PRG RAM).
+- **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
+  `axrom_prg_ram_follows_the_header`, `axrom_without_prg_ram_reads_open_bus_through_the_bus`.
+
