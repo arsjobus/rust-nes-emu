@@ -425,3 +425,18 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
 - **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
   `axrom_prg_ram_follows_the_header`, `axrom_without_prg_ram_reads_open_bus_through_the_bus`.
 
+### BUG-055: GxROM always had 8 KiB of PRG RAM
+
+- **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none. The stock GNROM and MHROM
+  boards have none (*Holy Mapperel* `M66_P64K_C16K_V` reported "G*ROM, 8K PRG RAM OK" instead of "MHROM, PRG RAM missing").
+- **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
+  `gxrom_prg_ram_follows_the_header`, `gxrom_without_prg_ram_reads_open_bus_through_the_bus`.
+
+### BUG-056: GxROM submapper 2 had no bus conflicts
+
+- **Cause:** mapper 66 stored the written value unchanged and ignored the NES 2.0 submapper. The boards AND the value with the
+  ROM byte at that address.
+- **Fix:** `gxrom.rs` applies the AND for submapper 2 only (NES 2.0 defines no submapper for mapper 66; this follows UxROM, AxROM
+  and BNROM). Submappers 0 and 1 and iNES 1.0 images stay conflict-free so homebrew written for emulators keeps working. Tests:
+  `gxrom_submapper_2_ands_the_value_with_the_rom_byte`, `gxrom_submappers_0_and_1_and_ines_1_have_no_bus_conflicts`,
+  `gxrom_program_switches_prg_and_chr_banks_through_the_bus`.

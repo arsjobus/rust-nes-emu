@@ -50,7 +50,7 @@ Games which have mappers as:
   (scanline features follow the emulator's scanline-level PPU timing)
 - Mapper 7 (AxROM; bus conflicts for NES 2.0 submapper 2)
 - Mapper 9 (MMC2)
-- Mapper 66 (GxROM)
+- Mapper 66 (GxROM) - NES 2.0 submapper 2 bus conflicts; PRG RAM as the header declares it
 - Mapper 11 (Color Dreams)
 - Mapper 28 (Action 53) - PRG modes and outer banks, 32 KiB CHR RAM, mirroring
 - Mapper 34 (BNROM / NINA-001) - NES 2.0 submappers select the board; without

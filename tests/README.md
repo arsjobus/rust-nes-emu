@@ -50,3 +50,5 @@ ROM=path/to/M2_P128K_CR8K_V.nes FRAMES=900 DUMP_PPM=/tmp/m2.ppm cargo test rom_h
 
 A detailed test result of `0000` means the board passed. For AxROM use `M7_P128K_CR8K.nes`; set header byte 8 to
 `0x20` to run it as submapper 2 (with bus conflicts).
+For GxROM use `M66_P64K_C16K_V.nes` (MHROM); the board line should read "MHROM" and "PRG RAM missing", with detailed result
+`0000`. Header byte 8 `0x20` runs it as submapper 2.

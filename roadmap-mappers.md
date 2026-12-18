@@ -27,8 +27,8 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 7 | UxROM (2, 180) | audit, fixes, tests and test ROM done; open: game checks |
 | 8 | CNROM (3) | audit, fixes, tests and test ROM done; open: game checks |
 | 9 | AxROM (7) | audit, fixes, tests and test ROM done; open: game checks |
-| 10 | GxROM (66) | **next to pick up** |
-| 11 | Color Dreams (11) | not started |
+| 10 | GxROM (66) | audit, fixes, tests and Holy Mapperel M66 done; open: game checks, GNROM-size test ROM |
+| 11 | Color Dreams (11) | **next to pick up** |
 | 12 | Camerica / Codemasters (71) | not started |
 | 13 | NINA-03 / NINA-06 (79) | not started |
 | 14 | Jaleco (87, 140) | not started |
@@ -86,7 +86,8 @@ bus in front of the cartridge went unnoticed.
       Applied to BNROM and UxROM.
 - [x] CNROM has its own policy (Phase 8): conflicts unless submapper 1, because a licensed game needs them.
 - [x] AxROM (Phase 9): conflicts only for submapper 2.
-- [ ] Decide the policy for GxROM and Color Dreams in their phases.
+- [x] GxROM policy (Phase 10): conflicts only for NES 2.0 submapper 2, like UxROM and AxROM.
+- [ ] Decide the bus-conflict policy for Color Dreams in Phase 11.
 - [ ] Mapper writes are not synced to the PPU dot (`$2000-$3FFF` accesses are). Left alone on purpose: the renderer
       draws a whole line at dot 0, so syncing would delay a CHR or PRG switch early in a line by one line. Revisit
       with a dot-level renderer.
@@ -580,11 +581,71 @@ Status: **audit, fixes, tests and test ROM done; game checks pending.**
 
 ## Phase 10 - GxROM (iNES 66)
 
-Spec: <https://www.nesdev.org/wiki/GxROM>. Code: `gxrom.rs`.
+Spec: <https://www.nesdev.org/wiki/GxROM> (the same page answers to GNROM), [Bus conflict](https://www.nesdev.org/wiki/Bus_conflict),
+[Comparison of Nintendo mappers](https://www.nesdev.org/wiki/Comparison_of_Nintendo_mappers). Code: `gxrom.rs`.
+Status: **audit, fixes, tests and Holy Mapperel M66 done; game checks pending.**
 
-- [ ] PRG bits 4-5, CHR bits 0-1, small-ROM wrap, mirroring from the header.
-- [ ] Bus conflicts (none modelled) and PRG RAM (always 8 KiB).
-- [ ] Unit tests, through-the-bus test, *Holy Mapperel* M66 images, game check.
+### 10A - Spec audit
+
+- [x] One register anywhere in `$8000-$FFFF`, `xxPP xxCC`: bits 5-4 pick the 32 KiB PRG bank, bits 1-0 the 8 KiB CHR bank;
+      bits 2, 3, 6 and 7 are not connected (`gxrom_register_matches_the_wiki_layout_for_every_value_and_size`: all 256 values
+      on 1-4 PRG and 1, 2, 4 CHR banks, against the wiki layout as the oracle).
+- [x] Nothing decodes below `$8000` (`gxrom_register_decodes_all_of_8000_to_ffff_and_nothing_below`).
+- [x] MHROM (64 KiB PRG): bit 5 selects nothing, the image wraps (`gxrom_mhrom_64k_prg_ignores_bit_5`); 16 KiB images
+      mirror (`gxrom_16k_prg_is_mirrored_through_the_window`).
+- [x] Mirroring is fixed by the solder pads, so the header decides (`gxrom_mirroring_is_fixed_by_the_header`).
+- [x] CHR is ROM and read-only; homebrew CHR RAM is one fixed, writable 8 KiB bank
+      (`gxrom_chr_rom_is_read_only`, `gxrom_chr_ram_is_one_fixed_8k_bank`, `gxrom_small_chr_ram_never_indexes_past_its_end`).
+- [x] **Bus conflicts:** the wiki says the boards have them. Policy: AND-type only for NES 2.0 submapper 2 (no submapper is
+      defined for mapper 66; this reuses the convention of UxROM, AxROM and BNROM), none for submappers 0 and 1 and for iNES 1.0.
+      A game that works on hardware writes the byte it reads, so emulating no conflicts cannot break it, while a homebrew written
+      against emulators that skip them would break (BUG-056).
+- [x] **PRG RAM:** the boards have none. `$6000-$7FFF` is RAM only as the header declares it (mirrored if under 8 KiB), open bus
+      otherwise; iNES 1.0 images keep 8 KiB like the other discrete boards (BUG-055).
+- [x] No IRQ or audio. Power-up bank 0/0 (the 74HC161 has no defined value); `Nes::reset` leaves the register alone.
+- [ ] "Oversize" images (more than 128 KiB of PRG or 32 KiB of CHR, the wiki's 74HC377 idea): banks past the fourth are
+      unreachable (`gxrom_oversize_images_reach_only_four_banks_of_each` pins this). No bit layout is documented and no game
+      uses it; revisit only if a real image appears.
+- [ ] A PRG size that is not a multiple of 32 KiB wraps by modulo (`prg_read`), not by address lines. No known cartridge needs more.
+
+### 10B - Bugs found and fixed
+
+- [x] **BUG-055** the board always had 8 KiB of PRG RAM at `$6000-$7FFF`, even for a NES 2.0 header that declares none
+      (*Holy Mapperel* reported "G*ROM, 8K PRG RAM OK" instead of "MHROM, PRG RAM missing").
+- [x] **BUG-056** NES 2.0 submapper 2 bus conflicts were ignored.
+
+### 10C - Tests
+
+- [x] Cartridge level: the `gxrom_*` tests in `tests/cartridge/mod.rs` (register layout oracle, power-up, decode window, MHROM wrap,
+      16 KiB mirror, conflicts per submapper and for iNES 1.0, mirroring, CHR ROM/RAM, PRG RAM, oversize limit) plus the older
+      `gxrom_ignores_writes_below_8000`. Four of them fail on the code before this phase (PRG RAM x2, bus conflicts x2).
+- [x] Through `Nes`/`Bus`: `gxrom_program_switches_prg_and_chr_banks_through_the_bus` (a real program writes the register four
+      times, reads the PRG marker and CHR byte 0 through `$2007` after each, and includes a bus conflict),
+      `gxrom_without_prg_ram_reads_open_bus_through_the_bus`, `warm_reset_keeps_the_gxrom_register`.
+- [x] Mapper 66 is in the hostile-input sweep and in `chr_addresses_are_masked_to_the_pattern_table_range`.
+- [x] *Holy Mapperel* `M66_P64K_C16K_V` (MHROM, NES 2.0): detailed result `0000`, "16K CHR ROM OK", PRG RAM missing. Before the
+      fix it read "G*ROM" with "8K PRG RAM OK". Build steps in `tests/README.md`; it reports on screen only, so it is not in
+      `tests/rom-tests.tsv`.
+- [ ] A GNROM-size Holy Mapperel image (128 KiB PRG, 32 KiB CHR): the stock set has only the MHROM one. Add a spec to its
+      `tools/make_roms.py` and run it; the unit tests already cover all four PRG and CHR banks.
+- [x] `cargo test`: 257 pass, `cargo fmt --check` clean.
+- [ ] `./scripts/run_rom_tests.sh`: not run in this phase (the `test-roms/` collection was not available). Run it once before merging.
+
+### 10D - Game checks (files not in the repo)
+
+- [ ] *Thunder & Lightning* (GNROM, 128 KiB): title, first levels, music.
+- [ ] *Dragon Power* or *Doraemon*: first stage, watching for wrong tiles after bank switches.
+- [ ] *Paris-Dakar Rally Special!* or *Takahashi Meijin no Bugutte Honey*: boot and play a stage.
+- [ ] *Super Mario Bros. + Duck Hunt* (MHROM): the menu and the Mario half. The Duck Hunt half and *Gumshoe* need a Zapper,
+      which the frontend does not have.
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+### 10E - Docs
+
+- [x] Module comment in `gxrom.rs` (register, boards, conflict and PRG RAM policy, power-up); README line; `BUGS.md`
+      BUG-055 and BUG-056; `ROADMAP.md`; `tests/README.md` (Holy Mapperel M66).
+
+**Done when:** 10D and the GNROM-size ROM item in 10C are ticked, and the open items in 10A are fixed or accepted.
 
 ## Phase 11 - Color Dreams (iNES 11)
 

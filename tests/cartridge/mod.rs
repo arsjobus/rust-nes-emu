@@ -2485,3 +2485,210 @@ fn axrom_prg_ram_follows_the_header() {
     ines.cpu_write(0x6000, 0xa5);
     assert_eq!(ines.cpu_read_driven(0x6000), Some(0xa5));
 }
+
+/// A NES 2.0 mapper 66 image. PRG bank `n` (32 KiB) is filled with `n`; CHR
+/// bank `n` (8 KiB) is filled with `n`. `chr_ram_shift` is the NES 2.0 CHR RAM
+/// size shift (0 for none); with no CHR banks it is the board's CHR RAM.
+fn gxrom_image(
+    submapper: u8,
+    prg_banks: u8,
+    chr_banks: u8,
+    ram_shift: u8,
+    chr_ram_shift: u8,
+) -> Vec<u8> {
+    let mut data = raw_ines(prg_banks * 2, chr_banks, 0x20, 0x48);
+    data[8] = submapper << 4;
+    data[10] = ram_shift;
+    data[11] = chr_ram_shift;
+    let (prg, chr) = data[16..].split_at_mut(usize::from(prg_banks) * 0x8000);
+    for (bank, bytes) in prg.chunks_mut(0x8000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    data
+}
+
+/// The wiki's register layout, `xxPP xxCC`, as an oracle: (PRG bank, CHR bank).
+fn gxrom_oracle(value: u8, prg_banks: u8, chr_banks: u8) -> (u8, u8) {
+    (((value >> 4) & 3) % prg_banks, (value & 3) % chr_banks)
+}
+
+#[test]
+fn gxrom_register_matches_the_wiki_layout_for_every_value_and_size() {
+    for prg_banks in [1u8, 2, 3, 4] {
+        for chr_banks in [1u8, 2, 4] {
+            let mut cart = load_image(&gxrom_image(0, prg_banks, chr_banks, 0, 0)).unwrap();
+            for value in 0..=255u8 {
+                cart.cpu_write(0x8000, value);
+                let (prg, chr) = gxrom_oracle(value, prg_banks, chr_banks);
+                let what = format!("{prg_banks} PRG, {chr_banks} CHR, {value:#04x}");
+                for addr in [0x8000u16, 0xbfff, 0xc000, 0xffff] {
+                    assert_eq!(cart.cpu_read(addr), prg, "PRG {addr:#06x}: {what}");
+                }
+                for addr in [0x0000u16, 0x0fff, 0x1000, 0x1fff] {
+                    assert_eq!(cart.chr_read(addr), chr, "CHR {addr:#06x}: {what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn gxrom_powers_up_on_prg_bank_0_and_chr_bank_0_whatever_the_header_mirroring() {
+    for vertical in [false, true] {
+        let cart = make_cart(66, 8, 4, vertical);
+        assert_eq!((cart.cpu_read(0x8000), cart.chr_read(0)), (0, 0));
+    }
+}
+
+#[test]
+fn gxrom_register_decodes_all_of_8000_to_ffff_and_nothing_below() {
+    let mut cart = load_image(&gxrom_image(0, 4, 4, 0, 0)).unwrap();
+    for addr in [0x8000u16, 0x9abc, 0xc000, 0xffff] {
+        cart.cpu_write(0x8000, 0);
+        cart.cpu_write(addr, 0x21);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.chr_read(0)),
+            (2, 1),
+            "{addr:#06x}"
+        );
+    }
+    for addr in [0x4100u16, 0x5fff, 0x6000, 0x7fff] {
+        cart.cpu_write(addr, 0x33);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.chr_read(0)),
+            (2, 1),
+            "{addr:#06x}"
+        );
+    }
+}
+
+/// MHROM has 64 KiB of PRG: bit 5 is not connected and the image wraps.
+#[test]
+fn gxrom_mhrom_64k_prg_ignores_bit_5() {
+    let mut cart = load_image(&gxrom_image(0, 2, 4, 0, 0)).unwrap();
+    for (value, bank) in [(0x00u8, 0u8), (0x10, 1), (0x20, 0), (0x30, 1)] {
+        cart.cpu_write(0x8000, value);
+        assert_eq!(cart.cpu_read(0x8000), bank, "{value:#04x}");
+    }
+}
+
+#[test]
+fn gxrom_16k_prg_is_mirrored_through_the_window() {
+    let mut cart = make_cart(66, 1, 4, false);
+    for value in [0x00u8, 0x10, 0x20, 0x30] {
+        cart.cpu_write(0x8000, value);
+        assert_eq!(cart.cpu_read(0x8000), 0);
+        assert_eq!(cart.cpu_read(0xc000), 0);
+        assert_eq!(cart.cpu_read(0xffff), 0);
+    }
+}
+
+#[test]
+fn gxrom_submapper_2_ands_the_value_with_the_rom_byte() {
+    let mut data = gxrom_image(2, 4, 4, 0, 0);
+    data[16] = 0xff; // bank 0, $8000
+    data[17] = 0x21; // bank 0, $8001
+    let mut cart = load_image(&data).unwrap();
+
+    cart.cpu_write(0x8001, 0x33); // 0x33 & 0x21 = PRG 2, CHR 1
+    assert_eq!((cart.cpu_read(0x9000), cart.chr_read(0)), (2, 1));
+
+    // The ROM byte comes from the bank mapped now: bank 2 holds 2s.
+    cart.cpu_write(0x9000, 0x33); // 0x33 & 0x02 = PRG 0, CHR 2
+    assert_eq!((cart.cpu_read(0x9000), cart.chr_read(0)), (0, 2));
+}
+
+#[test]
+fn gxrom_submappers_0_and_1_and_ines_1_have_no_bus_conflicts() {
+    for submapper in [0u8, 1] {
+        let mut cart = load_image(&gxrom_image(submapper, 4, 4, 0, 0)).unwrap();
+        cart.cpu_write(0x8000, 0x33); // bank 0 reads as 0 everywhere
+        assert_eq!((cart.cpu_read(0x8000), cart.chr_read(0)), (3, 3));
+    }
+    let mut ines = make_cart(66, 8, 4, false);
+    ines.cpu_write(0x8000, 0x13);
+    assert_eq!((ines.cpu_read(0x8000), ines.chr_read(0)), (2, 3));
+}
+
+#[test]
+fn gxrom_mirroring_is_fixed_by_the_header() {
+    for vertical in [false, true] {
+        let mut cart = make_cart(66, 4, 4, vertical);
+        for value in [0x00u8, 0x13, 0xff] {
+            cart.cpu_write(0xc000, value);
+            assert_eq!(cart.mirroring_vertical, vertical);
+        }
+    }
+}
+
+#[test]
+fn gxrom_chr_rom_is_read_only() {
+    let mut cart = load_image(&gxrom_image(0, 4, 4, 0, 0)).unwrap();
+    cart.cpu_write(0x8000, 0x02);
+    cart.chr_write(0x0000, 0x55);
+    cart.chr_io_write(0x1fff, 0x66);
+    assert_eq!((cart.chr_read(0x0000), cart.chr_read(0x1fff)), (2, 2));
+}
+
+/// Homebrew with CHR RAM: one 8 KiB bank whatever the register says.
+#[test]
+fn gxrom_chr_ram_is_one_fixed_8k_bank() {
+    let mut cart = load_image(&gxrom_image(0, 4, 0, 0, 7)).unwrap();
+    cart.chr_write(0x0000, 0x11);
+    cart.chr_write(0x1fff, 0x22);
+    for value in [0x00u8, 0x03, 0x10, 0xff] {
+        cart.cpu_write(0x8000, value);
+        assert_eq!((cart.chr_read(0x0000), cart.chr_read(0x1fff)), (0x11, 0x22));
+    }
+}
+
+/// A NES 2.0 header may declare less than 8 KiB of CHR RAM; the PPU must not
+/// read past it.
+#[test]
+fn gxrom_small_chr_ram_never_indexes_past_its_end() {
+    let mut cart = load_image(&gxrom_image(0, 4, 0, 0, 5)).unwrap(); // 2 KiB
+    for value in [0x00u8, 0x03, 0xff] {
+        cart.cpu_write(0x8000, value);
+        for addr in [0x0000u16, 0x07ff, 0x0800, 0x1fff] {
+            cart.chr_write(addr, 0x5a);
+            let _ = cart.chr_read(addr);
+            let _ = cart.chr_io_read(addr);
+        }
+    }
+}
+
+#[test]
+fn gxrom_prg_ram_follows_the_header() {
+    let mut none = load_image(&gxrom_image(0, 4, 4, 0, 0)).unwrap();
+    none.cpu_write(0x6000, 0x5a);
+    assert_eq!(none.cpu_read_driven(0x6000), None);
+
+    let mut ram = load_image(&gxrom_image(0, 4, 4, 7, 0)).unwrap(); // 8 KiB
+    ram.cpu_write(0x7fff, 0x5a);
+    assert_eq!(ram.cpu_read_driven(0x7fff), Some(0x5a));
+
+    // iNES 1.0 cannot say, so it keeps 8 KiB.
+    let mut ines = make_cart(66, 8, 4, false);
+    ines.cpu_write(0x6000, 0xa5);
+    assert_eq!(ines.cpu_read_driven(0x6000), Some(0xa5));
+}
+
+/// The register has two bits for each bank, as on the stock boards. A larger
+/// image (the wiki's 74HC377 "oversize" idea) has banks that cannot be
+/// selected; no known cartridge or game uses it.
+#[test]
+fn gxrom_oversize_images_reach_only_four_banks_of_each() {
+    let mut cart = load_image(&gxrom_image(0, 8, 8, 0, 0)).unwrap();
+    let mut prg = std::collections::BTreeSet::new();
+    let mut chr = std::collections::BTreeSet::new();
+    for value in 0..=255u8 {
+        cart.cpu_write(0x8000, value);
+        prg.insert(cart.cpu_read(0x8000));
+        chr.insert(cart.chr_read(0));
+    }
+    assert_eq!(prg.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert_eq!(chr.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+}
