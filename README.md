@@ -51,7 +51,7 @@ Games which have mappers as:
 - Mapper 7 (AxROM; bus conflicts for NES 2.0 submapper 2)
 - Mapper 9 (MMC2)
 - Mapper 66 (GxROM) - NES 2.0 submapper 2 bus conflicts; PRG RAM as the header declares it
-- Mapper 11 (Color Dreams)
+- Mapper 11 (Color Dreams) - NES 2.0 submapper 2 bus conflicts; PRG RAM as the header declares it
 - Mapper 28 (Action 53) - PRG modes and outer banks, 32 KiB CHR RAM, mirroring
 - Mapper 34 (BNROM / NINA-001) - NES 2.0 submappers select the board; without
   one, banked CHR ROM over 8 KiB means NINA-001 and CHR RAM or a single 8 KiB

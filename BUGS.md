@@ -440,3 +440,23 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
   and BNROM). Submappers 0 and 1 and iNES 1.0 images stay conflict-free so homebrew written for emulators keeps working. Tests:
   `gxrom_submapper_2_ands_the_value_with_the_rom_byte`, `gxrom_submappers_0_and_1_and_ines_1_have_no_bus_conflicts`,
   `gxrom_program_switches_prg_and_chr_banks_through_the_bus`.
+
+### BUG-057: Color Dreams always had 8 KiB of PRG RAM
+
+- **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none. The Color Dreams board has no
+  PRG RAM (*Holy Mapperel* `M11_P64K_C64K_V` reported "8K PRG RAM OK" instead of "PRG RAM missing").
+- **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
+  `color_dreams_prg_ram_follows_the_header`, `color_dreams_without_prg_ram_reads_open_bus_through_the_bus`.
+
+### BUG-058: Color Dreams submapper 2 had no bus conflicts
+
+- **Cause:** mapper 11 stored the written value unchanged and ignored the NES 2.0 submapper. The board ANDs the value with the ROM
+  byte at that address.
+- **Fix:** `color_dreams.rs` applies the AND for submapper 2 only (the wiki lists no submapper for mapper 11; this follows UxROM,
+  AxROM, BNROM and GxROM). Submappers 0 and 1 and iNES 1.0 images stay conflict-free, because the wiki says *Free Fall* breaks if
+  conflicts are emulated and iNES 1.0 cannot tell the boards apart. Tests:
+  `color_dreams_submapper_2_ands_the_value_with_the_rom_byte`,
+  `color_dreams_submappers_0_and_1_and_ines_1_have_no_bus_conflicts`,
+  `color_dreams_submapper_2_bus_conflict_is_seen_through_the_bus`.
+- **Not modelled:** *Death Race* (iNES mapper 144) is a Color Dreams board with a resistor on D0, so the ROM's bit 0 always wins a
+  conflict. It is a separate mapper number (`roadmap-mappers.md`, phase 17).

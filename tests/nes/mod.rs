@@ -748,3 +748,87 @@ fn warm_reset_keeps_the_gxrom_register() {
     assert_eq!(nes.bus.read(0x9000), 0xd2);
     assert_eq!(nes.bus.ppu.cart.chr_read(0), 4);
 }
+
+/// A mapper 11 image (128 KiB PRG, 128 KiB CHR) with the same program in all
+/// four PRG banks, since the whole CPU window switches at once. CHR bank `n`
+/// is filled with `n + 1`. The program writes the register four times, each
+/// time recording the PRG marker at `$9000` (`$D0 + bank`) at `$0300+n` and
+/// CHR byte 0, read through `$2007`, at `$0310+n`. The last write is the one
+/// that tells the policies apart: `$FF` over the ROM byte `$21` at `$9001` is a
+/// bus conflict, seen as `$21` by a board with conflicts and as `$FF` by one
+/// without.
+fn color_dreams_program_image(submapper: u8) -> Vec<u8> {
+    let mut code = vec![0x78]; // SEI
+    for (n, store) in [
+        // STA $8100 holds $FF in every bank: no conflict either way.
+        [0xa9, 0x21, 0x8d, 0x00, 0x81], // PRG 1, CHR 2
+        [0xa9, 0xe2, 0x8d, 0x00, 0x81], // PRG 2, CHR 14
+        [0xa9, 0xff, 0x8d, 0x00, 0x81], // PRG 3, CHR 15, lockout bits set
+        // STA $9001 over $21.
+        [0xa9, 0xff, 0x8d, 0x01, 0x90],
+    ]
+    .iter()
+    .enumerate()
+    {
+        code.extend_from_slice(store);
+        code.extend_from_slice(&[0xad, 0x00, 0x90, 0x8d, n as u8, 0x03]); // LDA $9000, STA $030n
+        // LDA #0, STA $2006 twice, LDA $2007 (buffer), LDA $2007, STA $031n.
+        code.extend_from_slice(&[0xa9, 0x00, 0x8d, 0x06, 0x20, 0x8d, 0x06, 0x20]);
+        code.extend_from_slice(&[0xad, 0x07, 0x20, 0xad, 0x07, 0x20]);
+        code.extend_from_slice(&[0x8d, 0x10 + n as u8, 0x03]);
+    }
+    let end = 0x8000 + code.len() as u16;
+    code.push(0x4c); // JMP *
+    code.extend_from_slice(&end.to_le_bytes());
+
+    let mut data = raw_ines(8, 16, 0xb0, 0x08);
+    data[8] = submapper << 4;
+    let (prg, chr) = data[16..].split_at_mut(0x20000);
+    for (bank, bytes) in prg.chunks_mut(0x8000).enumerate() {
+        bytes.fill(0xff);
+        bytes[..code.len()].copy_from_slice(&code);
+        bytes[0x1000] = 0xd0 + bank as u8;
+        bytes[0x1001] = 0x21;
+        bytes[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    }
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8 + 1);
+    }
+    data
+}
+
+#[test]
+fn color_dreams_program_switches_prg_and_chr_banks_through_the_bus() {
+    let mut nes = Nes::new(load_image(&color_dreams_program_image(0)).unwrap());
+    nes.run_frame();
+    // PRG 1/CHR 2, PRG 2/CHR 14, PRG 3/CHR 15 (the lockout bits change nothing),
+    // then no conflict: $FF is taken as written, PRG 3/CHR 15.
+    assert_eq!(nes.bus.ram[0x300..0x304], [0xd1, 0xd2, 0xd3, 0xd3]);
+    assert_eq!(nes.bus.ram[0x310..0x314], [3, 15, 16, 16]);
+}
+
+#[test]
+fn color_dreams_submapper_2_bus_conflict_is_seen_through_the_bus() {
+    let mut nes = Nes::new(load_image(&color_dreams_program_image(2)).unwrap());
+    nes.run_frame();
+    // The last write is $FF & $21 = $21: PRG 1/CHR 2.
+    assert_eq!(nes.bus.ram[0x300..0x304], [0xd1, 0xd2, 0xd3, 0xd1]);
+    assert_eq!(nes.bus.ram[0x310..0x314], [3, 15, 16, 3]);
+}
+
+#[test]
+fn color_dreams_without_prg_ram_reads_open_bus_through_the_bus() {
+    let mut nes = Nes::new(load_image(&color_dreams_program_image(0)).unwrap());
+    nes.bus.write(0x6000, 0x11);
+    nes.bus.write(0x0000, 0xa7); // last value on the data bus
+    assert_eq!(nes.bus.read(0x6000), 0xa7);
+}
+
+#[test]
+fn warm_reset_keeps_the_color_dreams_register() {
+    let mut nes = Nes::new(load_image(&color_dreams_program_image(0)).unwrap());
+    nes.bus.write(0x8100, 0x32); // PRG bank 2, CHR bank 3
+    nes.reset();
+    assert_eq!(nes.bus.read(0x9000), 0xd2);
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 4);
+}

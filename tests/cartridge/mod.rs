@@ -2692,3 +2692,255 @@ fn gxrom_oversize_images_reach_only_four_banks_of_each() {
     assert_eq!(prg.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
     assert_eq!(chr.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
 }
+
+/// A NES 2.0 mapper 11 image. PRG bank `n` (32 KiB) is filled with `n`; CHR
+/// bank `n` (8 KiB) is filled with `n`. `ram_shift` is the NES 2.0 PRG RAM size
+/// shift (0 for none) and `chr_ram_shift` the CHR RAM one (0 for none; with no
+/// CHR banks it is the board's CHR RAM). Mirroring is horizontal unless
+/// `vertical`.
+fn color_dreams_image(
+    submapper: u8,
+    prg_banks: u8,
+    chr_banks: u8,
+    ram_shift: u8,
+    chr_ram_shift: u8,
+    vertical: bool,
+) -> Vec<u8> {
+    let mut data = raw_ines(prg_banks * 2, chr_banks, 0xb0 | vertical as u8, 0x08);
+    data[8] = submapper << 4;
+    data[10] = ram_shift;
+    data[11] = chr_ram_shift;
+    let (prg, chr) = data[16..].split_at_mut(usize::from(prg_banks) * 0x8000);
+    for (bank, bytes) in prg.chunks_mut(0x8000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    data
+}
+
+/// The wiki's register layout, `CCCC LLPP`, as an oracle: (PRG bank, CHR bank).
+/// Bits 3-2 (`LL`) only drive the lockout-defeat charge pump.
+fn color_dreams_oracle(value: u8, prg_banks: u8, chr_banks: u8) -> (u8, u8) {
+    ((value & 0b0000_0011) % prg_banks, (value >> 4) % chr_banks)
+}
+
+#[test]
+fn color_dreams_register_matches_the_wiki_layout_for_every_value_and_size() {
+    for prg_banks in [1u8, 2, 4] {
+        for chr_banks in [1u8, 2, 4, 8, 16] {
+            let mut cart =
+                load_image(&color_dreams_image(0, prg_banks, chr_banks, 0, 0, false)).unwrap();
+            for value in 0..=255u8 {
+                cart.cpu_write(0x8000, value);
+                let (prg, chr) = color_dreams_oracle(value, prg_banks, chr_banks);
+                let what = format!("{prg_banks} PRG, {chr_banks} CHR, {value:#04x}");
+                for addr in [0x8000u16, 0xbfff, 0xc000, 0xffff] {
+                    assert_eq!(cart.cpu_read(addr), prg, "PRG {addr:#06x}: {what}");
+                }
+                for addr in [0x0000u16, 0x0fff, 0x1000, 0x1fff] {
+                    assert_eq!(cart.chr_read(addr), chr, "CHR {addr:#06x}: {what}");
+                }
+            }
+        }
+    }
+}
+
+/// Bits 3-2 only feed the lockout-defeat circuit; they must never move a bank.
+#[test]
+fn color_dreams_lockout_defeat_bits_select_nothing() {
+    let mut cart = load_image(&color_dreams_image(0, 4, 16, 0, 0, false)).unwrap();
+    for value in 0..=255u8 {
+        cart.cpu_write(0x8000, value & !0b1100);
+        let without = (cart.cpu_read(0x8000), cart.chr_read(0));
+        cart.cpu_write(0x8000, value | 0b1100);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.chr_read(0)),
+            without,
+            "{value:#04x}"
+        );
+    }
+}
+
+#[test]
+fn color_dreams_powers_up_on_prg_bank_0_and_chr_bank_0_whatever_the_header_mirroring() {
+    for vertical in [false, true] {
+        let cart = make_cart(11, 8, 16, vertical);
+        assert_eq!((cart.cpu_read(0x8000), cart.chr_read(0)), (0, 0));
+    }
+}
+
+#[test]
+fn color_dreams_register_decodes_all_of_8000_to_ffff_and_nothing_below() {
+    let mut cart = load_image(&color_dreams_image(0, 4, 16, 0, 0, false)).unwrap();
+    for addr in [0x8000u16, 0x9abc, 0xc000, 0xffff] {
+        cart.cpu_write(0x8000, 0);
+        cart.cpu_write(addr, 0x52);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.chr_read(0)),
+            (2, 5),
+            "{addr:#06x}"
+        );
+    }
+    for addr in [0x4100u16, 0x5fff, 0x6000, 0x7fff] {
+        cart.cpu_write(addr, 0x33);
+        assert_eq!(
+            (cart.cpu_read(0x8000), cart.chr_read(0)),
+            (2, 5),
+            "{addr:#06x}"
+        );
+    }
+}
+
+/// The *Holy Mapperel* size (64 KiB PRG): bit 1 selects nothing and the image
+/// wraps.
+#[test]
+fn color_dreams_64k_prg_wraps_on_bit_1() {
+    let mut cart = load_image(&color_dreams_image(0, 2, 8, 0, 0, false)).unwrap();
+    for (value, bank) in [(0x00u8, 0u8), (0x01, 1), (0x02, 0), (0x03, 1)] {
+        cart.cpu_write(0x8000, value);
+        assert_eq!(cart.cpu_read(0x8000), bank, "{value:#04x}");
+    }
+}
+
+#[test]
+fn color_dreams_16k_prg_is_mirrored_through_the_window() {
+    let mut cart = make_cart(11, 1, 16, false);
+    for value in 0..4u8 {
+        cart.cpu_write(0x8000, value);
+        assert_eq!(cart.cpu_read(0x8000), 0);
+        assert_eq!(cart.cpu_read(0xc000), 0);
+        assert_eq!(cart.cpu_read(0xffff), 0);
+    }
+}
+
+#[test]
+fn color_dreams_submapper_2_ands_the_value_with_the_rom_byte() {
+    let mut data = color_dreams_image(2, 4, 16, 0, 0, false);
+    data[16] = 0xff; // bank 0, $8000
+    data[17] = 0x52; // bank 0, $8001
+    let mut cart = load_image(&data).unwrap();
+
+    cart.cpu_write(0x8001, 0xf3); // 0xf3 & 0x52 = PRG 2, CHR 5
+    assert_eq!((cart.cpu_read(0x9000), cart.chr_read(0)), (2, 5));
+
+    // The ROM byte comes from the bank mapped now: bank 2 holds 2s.
+    cart.cpu_write(0x9000, 0xf3); // 0xf3 & 0x02 = PRG 2, CHR 0
+    assert_eq!((cart.cpu_read(0x9000), cart.chr_read(0)), (2, 0));
+}
+
+/// *Free Fall* has no bus conflicts and breaks if they are emulated, and an
+/// iNES 1.0 header cannot say which board it is.
+#[test]
+fn color_dreams_submappers_0_and_1_and_ines_1_have_no_bus_conflicts() {
+    for submapper in [0u8, 1] {
+        let mut cart = load_image(&color_dreams_image(submapper, 4, 16, 0, 0, false)).unwrap();
+        cart.cpu_write(0x8000, 0xf3); // bank 0 reads as 0 everywhere
+        assert_eq!((cart.cpu_read(0x8000), cart.chr_read(0)), (3, 15));
+    }
+    let mut ines = make_cart(11, 8, 16, false);
+    ines.cpu_write(0x8000, 0xe2); // `make_cart` fills PRG per 16 KiB: 32 KiB bank 2 is unit 4
+    assert_eq!((ines.cpu_read(0x8000), ines.chr_read(0)), (4, 14));
+}
+
+#[test]
+fn color_dreams_mirroring_is_fixed_by_the_header() {
+    for vertical in [false, true] {
+        let mut cart = make_cart(11, 4, 16, vertical);
+        for value in [0x00u8, 0x13, 0xff] {
+            cart.cpu_write(0xc000, value);
+            assert_eq!(cart.mirroring_vertical, vertical);
+        }
+        let mut nes2 = load_image(&color_dreams_image(0, 4, 16, 0, 0, vertical)).unwrap();
+        for value in [0x00u8, 0x13, 0xff] {
+            nes2.cpu_write(0xc000, value);
+            assert_eq!(nes2.mirroring_vertical, vertical);
+        }
+    }
+}
+
+#[test]
+fn color_dreams_chr_rom_is_read_only() {
+    let mut cart = load_image(&color_dreams_image(0, 4, 16, 0, 0, false)).unwrap();
+    cart.cpu_write(0x8000, 0x20);
+    cart.chr_write(0x0000, 0x55);
+    cart.chr_io_write(0x1fff, 0x66);
+    assert_eq!((cart.chr_read(0x0000), cart.chr_read(0x1fff)), (2, 2));
+}
+
+/// The *Holy Mapperel* CHR RAM image: 32 KiB, four 8 KiB banks selected by the
+/// low two CHR bits; the upper two bits are not wired to anything.
+#[test]
+fn color_dreams_32k_chr_ram_has_four_banks_that_follow_the_register() {
+    let mut cart = load_image(&color_dreams_image(0, 2, 0, 0, 9, false)).unwrap();
+    for bank in 0..4u8 {
+        cart.cpu_write(0x8000, bank << 4);
+        cart.chr_write(0x0000, 0x10 + bank);
+        cart.chr_write(0x1fff, 0x20 + bank);
+    }
+    for bank in 0..4u8 {
+        cart.cpu_write(0x8000, bank << 4);
+        assert_eq!(
+            (cart.chr_read(0x0000), cart.chr_read(0x1fff)),
+            (0x10 + bank, 0x20 + bank),
+            "bank {bank}"
+        );
+        // Bank + 4 is the same RAM again.
+        cart.cpu_write(0x8000, (bank + 4) << 4);
+        assert_eq!(cart.chr_read(0x0000), 0x10 + bank, "alias of bank {bank}");
+    }
+}
+
+/// A NES 2.0 header may declare less than 8 KiB of CHR RAM; the PPU must not
+/// read past it.
+#[test]
+fn color_dreams_small_chr_ram_never_indexes_past_its_end() {
+    let mut cart = load_image(&color_dreams_image(0, 2, 0, 0, 5, false)).unwrap(); // 2 KiB
+    for value in [0x00u8, 0x30, 0xf0, 0xff] {
+        cart.cpu_write(0x8000, value);
+        for addr in [0x0000u16, 0x07ff, 0x0800, 0x1fff] {
+            cart.chr_write(addr, 0x5a);
+            let _ = cart.chr_read(addr);
+            let _ = cart.chr_io_read(addr);
+        }
+    }
+}
+
+/// The board has no PRG RAM, so the window floats unless the header declares
+/// some.
+#[test]
+fn color_dreams_prg_ram_follows_the_header() {
+    let mut none = load_image(&color_dreams_image(0, 4, 16, 0, 0, false)).unwrap();
+    none.cpu_write(0x6000, 0x5a);
+    assert_eq!(none.cpu_read_driven(0x6000), None);
+    assert_eq!(none.cpu_read_driven(0x7fff), None);
+
+    let mut ram = load_image(&color_dreams_image(0, 4, 16, 7, 0, false)).unwrap(); // 8 KiB
+    ram.cpu_write(0x7fff, 0x5a);
+    assert_eq!(ram.cpu_read_driven(0x7fff), Some(0x5a));
+
+    // iNES 1.0 cannot say, so it keeps 8 KiB.
+    let mut ines = make_cart(11, 8, 16, false);
+    ines.cpu_write(0x6000, 0xa5);
+    assert_eq!(ines.cpu_read_driven(0x6000), Some(0xa5));
+}
+
+/// The register has two PRG and four CHR bits, as on the stock board. A larger
+/// image has banks that cannot be selected; no known cartridge or game uses it.
+#[test]
+fn color_dreams_oversize_images_reach_only_four_prg_and_sixteen_chr_banks() {
+    let mut cart = load_image(&color_dreams_image(0, 8, 32, 0, 0, false)).unwrap();
+    let mut prg = std::collections::BTreeSet::new();
+    let mut chr = std::collections::BTreeSet::new();
+    for value in 0..=255u8 {
+        cart.cpu_write(0x8000, value);
+        prg.insert(cart.cpu_read(0x8000));
+        chr.insert(cart.chr_read(0));
+    }
+    assert_eq!(prg.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert_eq!(
+        chr.into_iter().collect::<Vec<_>>(),
+        (0..16).collect::<Vec<_>>()
+    );
+}

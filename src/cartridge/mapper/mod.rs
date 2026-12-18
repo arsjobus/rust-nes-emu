@@ -170,7 +170,10 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
         5 => (MapperKind::Mmc5, Box::new(Mmc5Mapper::new(vertical))),
         7 => (MapperKind::Axrom, Box::new(AxromMapper::new(info))),
         9 => (MapperKind::Mmc2, Box::new(Mmc2Mapper::new(vertical))),
-        11 => (MapperKind::ColorDreams, Box::new(ColorDreamsMapper::new())),
+        11 => (
+            MapperKind::ColorDreams,
+            Box::new(ColorDreamsMapper::new(info)),
+        ),
         28 => (MapperKind::Action53, Box::new(Action53Mapper::new())),
         34 => bnrom_nina001::create(info),
         66 => (MapperKind::Gxrom, Box::new(GxromMapper::new(info))),

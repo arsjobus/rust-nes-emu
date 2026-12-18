@@ -52,3 +52,6 @@ A detailed test result of `0000` means the board passed. For AxROM use `M7_P128K
 `0x20` to run it as submapper 2 (with bus conflicts).
 For GxROM use `M66_P64K_C16K_V.nes` (MHROM); the board line should read "MHROM" and "PRG RAM missing", with detailed result
 `0000`. Header byte 8 `0x20` runs it as submapper 2.
+For Color Dreams use `M11_P64K_C64K_V.nes` (CHR ROM) and `M11_P64K_CR32K_V.nes` (32 KiB CHR RAM); the board line should read
+"PRG RAM missing" and the detailed result `0000` for both. Header byte 8 `0x20` runs them as submapper 2 (with bus conflicts); they
+pass that way too.

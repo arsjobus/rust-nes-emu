@@ -28,8 +28,8 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 8 | CNROM (3) | audit, fixes, tests and test ROM done; open: game checks |
 | 9 | AxROM (7) | audit, fixes, tests and test ROM done; open: game checks |
 | 10 | GxROM (66) | audit, fixes, tests and Holy Mapperel M66 done; open: game checks, GNROM-size test ROM |
-| 11 | Color Dreams (11) | **next to pick up** |
-| 12 | Camerica / Codemasters (71) | not started |
+| 11 | Color Dreams (11) | audit, fixes, tests and Holy Mapperel M11 done; open: game checks |
+| 12 | Camerica / Codemasters (71) | **next to pick up** |
 | 13 | NINA-03 / NINA-06 (79) | not started |
 | 14 | Jaleco (87, 140) | not started |
 | 15 | MMC2 (9) | not started |
@@ -87,7 +87,8 @@ bus in front of the cartridge went unnoticed.
 - [x] CNROM has its own policy (Phase 8): conflicts unless submapper 1, because a licensed game needs them.
 - [x] AxROM (Phase 9): conflicts only for submapper 2.
 - [x] GxROM policy (Phase 10): conflicts only for NES 2.0 submapper 2, like UxROM and AxROM.
-- [ ] Decide the bus-conflict policy for Color Dreams in Phase 11.
+- [x] Color Dreams policy (Phase 11): conflicts only for NES 2.0 submapper 2, like UxROM, AxROM, BNROM and GxROM, because the wiki
+      says *Free Fall* breaks if they are emulated.
 - [ ] Mapper writes are not synced to the PPU dot (`$2000-$3FFF` accesses are). Left alone on purpose: the renderer
       draws a whole line at dot 0, so syncing would delay a CHR or PRG switch early in a line by one line. Revisit
       with a dot-level renderer.
@@ -649,16 +650,87 @@ Status: **audit, fixes, tests and Holy Mapperel M66 done; game checks pending.**
 
 ## Phase 11 - Color Dreams (iNES 11)
 
-Spec: <https://www.nesdev.org/wiki/Color_Dreams>. Code: `color_dreams.rs`.
+Spec: <https://www.nesdev.org/wiki/Color_Dreams>, [Bus conflict](https://www.nesdev.org/wiki/Bus_conflict),
+[INES Mapper 144](https://www.nesdev.org/wiki/INES_Mapper_144) (the *Death Race* variant). Code: `color_dreams.rs`.
+Status: **audit, fixes, tests and Holy Mapperel M11 done; game checks pending.**
 
-- [ ] PRG bits 0-1, CHR bits 4-7, small-ROM wrap.
-- [ ] Bus conflicts (none modelled) and PRG RAM (always 8 KiB).
-- [ ] Unit tests, through-the-bus test, game check.
+### 11A - Spec audit
+
+- [x] One register anywhere in `$8000-$FFFF`, `CCCC LLPP`: bits 1-0 pick the 32 KiB PRG bank, bits 7-4 the 8 KiB CHR bank
+      (`color_dreams_register_matches_the_wiki_layout_for_every_value_and_size`: all 256 values on 1, 2 and 4 PRG banks and 1, 2, 4,
+      8 and 16 CHR banks, against the wiki layout as the oracle).
+- [x] Bits 3-2 (`LL`) only drive the lockout-defeat charge pump; the wiki says an emulator does not need it. They select nothing
+      (`color_dreams_lockout_defeat_bits_select_nothing`).
+- [x] Nothing decodes below `$8000` (`color_dreams_register_decodes_all_of_8000_to_ffff_and_nothing_below`).
+- [x] Smaller images: 64 KiB PRG ignores bit 1 (`color_dreams_64k_prg_wraps_on_bit_1`), a 16 KiB image mirrors
+      (`color_dreams_16k_prg_is_mirrored_through_the_window`).
+- [x] Mirroring is fixed by solder pads, so the header decides (`color_dreams_mirroring_is_fixed_by_the_header`, iNES 1.0 and NES 2.0).
+- [x] CHR is ROM and read-only; homebrew CHR RAM is banked by the same bits and wraps by its size (a 32 KiB RAM has four banks, bank
+      4 aliases 0; a RAM under 8 KiB never indexes past its end).
+- [x] **Bus conflicts:** the wiki says the board has them, and that *Free Fall* has none and breaks if they are emulated. Policy:
+      AND-type only for NES 2.0 submapper 2 (the wiki lists no submapper for mapper 11; this reuses the convention of UxROM, AxROM,
+      BNROM and GxROM), none for submappers 0 and 1 and for iNES 1.0. A game that works on hardware writes the byte it reads, so
+      conflict-free emulation cannot break it.
+- [x] **PRG RAM:** the board has none. `$6000-$7FFF` is RAM only as the header declares it (mirrored if under 8 KiB), open bus otherwise;
+      iNES 1.0 images keep 8 KiB like the other discrete boards (BUG-057).
+- [x] No IRQ or audio. Power-up bank 0/0 (the 74LS377 has no defined value; the wiki warns that Firebug's initial-state notes are
+      inaccurate); `Nes::reset` leaves the register alone.
+- [ ] "Oversize" images (more than 128 KiB of PRG or 128 KiB of CHR): banks past the fourth PRG and sixteenth CHR bank are
+      unreachable (`color_dreams_oversize_images_reach_only_four_prg_and_sixteen_chr_banks` pins this). No known game uses it.
+- [ ] A PRG size that is not a multiple of 32 KiB wraps by modulo (`prg_read`), not by address lines. No known cartridge needs more.
+- [ ] *Death Race* (iNES 144) needs the ROM's bit 0 to win every bus conflict. It is a different mapper number and is not
+      supported (phase 17).
+
+### 11B - Bugs found and fixed
+
+- [x] **BUG-057** the board always had 8 KiB of PRG RAM at `$6000-$7FFF`, even for a NES 2.0 header that declares none (*Holy Mapperel*
+      reported "8K PRG RAM OK" instead of "PRG RAM missing").
+- [x] **BUG-058** NES 2.0 submapper 2 bus conflicts were ignored.
+
+### 11C - Tests
+
+- [x] Cartridge level: the `color_dreams_*` tests in `tests/cartridge/mod.rs` (register layout oracle, lockout bits, power-up, decode
+      window, 64 KiB wrap, 16 KiB mirror, conflicts per submapper and for iNES 1.0, mirroring, CHR ROM/RAM, small CHR RAM, PRG RAM,
+      oversize limit) plus the older `color_dreams_selects_prg_and_chr_from_one_register`. Two of them fail on the code before this
+      phase (PRG RAM, bus conflicts).
+- [x] Through `Nes`/`Bus`: `color_dreams_program_switches_prg_and_chr_banks_through_the_bus` (a real program writes the register four
+      times, reads the PRG marker and CHR byte 0 through `$2007` after each, with the lockout bits set once),
+      `color_dreams_submapper_2_bus_conflict_is_seen_through_the_bus`, `color_dreams_without_prg_ram_reads_open_bus_through_the_bus`,
+      `warm_reset_keeps_the_color_dreams_register`. Two of them fail on the code before this phase.
+- [x] Mapper 11 is in the hostile-input sweep and in `chr_addresses_are_masked_to_the_pattern_table_range`.
+- [x] *Holy Mapperel* `M11_P64K_C64K_V` (CHR ROM) and `M11_P64K_CR32K_V` (32 KiB CHR RAM), both NES 2.0: detailed result `0000`,
+      "PRG RAM missing", CHR OK, also with header byte 8 set to `0x20` (submapper 2, so the ROM is conflict-safe). Before the fix the
+      board line read "8K PRG RAM OK". Build steps in `tests/README.md`; it reports on screen only, so it is not in
+      `tests/rom-tests.tsv`.
+- [x] `cargo test`: 275 pass, `cargo fmt --check` clean. (`cargo clippy --all-targets` was not available where this phase was done;
+      run it once.)
+- [ ] `./scripts/run_rom_tests.sh`: not run in this phase (the `test-roms/` collection was not available). Run it once before merging.
+
+### 11D - Game checks (files not in the repo)
+
+- [ ] *Crystal Mines* and *Bible Adventures*: title, first levels, music; watch for wrong tiles after bank switches.
+- [ ] *Metal Fighter* or *Menace Beach*: boot and play a stage.
+- [ ] *Chiller* (American Game Cartridges port) or *Captain Comic*: boot and play.
+- [ ] *Free Fall* (the conflict-free prototype, if you have the image): must boot as submapper 0 or iNES 1.0, which is the
+      reason the default has no conflicts.
+- [ ] Wisdom Tree *Spiritual Warfare* or *Exodus*: they use this board; check the title and first screen.
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+### 11E - Docs
+
+- [x] Module comment in `color_dreams.rs` (register, boards, conflict and PRG RAM policy, power-up); README line; `BUGS.md`
+      BUG-057 and BUG-058; `ROADMAP.md`; `tests/README.md` (Holy Mapperel M11).
+
+**Done when:** 11D is ticked and the open items in 11A are fixed or accepted.
 
 ## Phase 12 - Camerica / Codemasters (iNES 71)
 
 Spec: <https://www.nesdev.org/wiki/INES_Mapper_071>. Code: `camerica.rs`.
 
+- [ ] **Start here (two bug classes found in every discrete-board phase so far):** check whether the board gets 8 KiB of PRG RAM
+      that its header and *Holy Mapperel* `M71` say it does not have (BUG-049, 051, 054, 055, 057), and what the NESdev page says
+      about bus conflicts and whether the NES 2.0 submapper should switch them (BUG-048, 052, 056, 058). Write the failing tests
+      first, then fix.
 - [ ] 16 KiB switchable `$8000`, fixed last bank `$C000`; the code keeps 4 bank bits.
 - [ ] The one-screen select at `$9000-$9FFF` applies to every image: check which boards have it and whether the
       NES 2.0 submapper should gate it.
@@ -707,6 +779,9 @@ Each needs a spec audit, tests and ROM check before it is added to `SUPPORTED`; 
 
 - [ ] 10 (MMC4)
 - [ ] 185 (CNROM with CHR disable copy protection, submappers 4-7)
+- [ ] 144 (*Death Race*: Color Dreams board where the ROM's bit 0 always wins a bus conflict; the wiki gives Nestopia's formula
+      `(written & rom) | (rom & 1)`, FCEUX ignores writes to `$8000`). Reuse `color_dreams.rs`.
+- [ ] 46 (multicart based on Color Dreams, outer bank register at `$6000-$7FFF`)
 - [ ] 94 (UN1ROM, *Senjou no Ookami*: UxROM with the bank bits in D4-D2)
 - [ ] MMC3 relatives: 37, 47, 48, 74, 191, 192, 194, 195, 245; MC-ACC (submapper 3)
 - [ ] 22 (the `m22chrbankingtest` ROM in `BUGS.md` stops with "Unsupported mapper 22")
