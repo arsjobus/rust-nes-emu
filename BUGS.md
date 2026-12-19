@@ -460,3 +460,22 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
   `color_dreams_submapper_2_bus_conflict_is_seen_through_the_bus`.
 - **Not modelled:** *Death Race* (iNES mapper 144) is a Color Dreams board with a resistor on D0, so the ROM's bit 0 always wins a
   conflict. It is a separate mapper number (`roadmap-mappers.md`, phase 17).
+
+### BUG-059: Camerica always had 8 KiB of PRG RAM
+
+- **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none. The Camerica boards have no PRG
+  RAM (wiki: "PRG RAM: None").
+- **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB. Tests:
+  `camerica_prg_ram_follows_the_header`, `camerica_without_prg_ram_reads_open_bus_through_the_bus`.
+
+### BUG-060: Camerica ignored the BF9097 (Fire Hawk) differences
+
+- **Cause:** every image was a BF9093: four bank bits, and a mirroring register only at `$9000-$9FFF`. The wiki says the BF9097 keeps
+  three bank bits and decodes the mirroring register over all of `$8000-$9FFF`, and that NES 2.0 submapper 1 marks it.
+- **Fix:** submapper 1 uses a 3-bit bank register and decodes `$8000-$9FFF` from power-up. Submapper 0 and iNES 1.0 keep FCEUX's rule
+  (header mirroring until `$9000-$9FFF` is first written, `$8000-$8FFF` ignored because *Micro Machines* and *Ultimate Stuntman* write
+  `$00` there). Tests: `camerica_bank_register_matches_the_wiki_for_every_value_and_size`,
+  `camerica_submapper_0_keeps_header_mirroring_until_9000_is_written`,
+  `camerica_submapper_1_mirroring_register_decodes_8000_to_9fff`, `camerica_program_switches_banks_and_mirroring_through_the_bus`.
+- **Checked, no change:** no bus conflicts (`camerica_has_no_bus_conflicts`), bank register at `$C000-$FFFF` only, fixed last bank,
+  unbanked 8 KiB CHR RAM, warm reset keeps the registers.

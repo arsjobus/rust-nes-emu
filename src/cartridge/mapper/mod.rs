@@ -178,7 +178,7 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
         34 => bnrom_nina001::create(info),
         66 => (MapperKind::Gxrom, Box::new(GxromMapper::new(info))),
         69 => (MapperKind::Fme7, Box::new(Fme7Mapper::new())),
-        71 => (MapperKind::Camerica, Box::new(CamericaMapper::new())),
+        71 => (MapperKind::Camerica, Box::new(CamericaMapper::new(info))),
         79 => (MapperKind::Nina03, Box::new(Nina03Mapper::new())),
         87 => (MapperKind::Jaleco87, Box::new(Mapper87::new())),
         118 => (

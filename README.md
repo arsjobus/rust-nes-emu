@@ -59,7 +59,9 @@ Games which have mappers as:
   iNES 1.0 NINA-001 images also accept the BNROM register at `$8000+`
 - Mapper 69 (Sunsoft FME-7) - PRG/CHR banking, ROM/RAM at `$6000`, mirroring and
   the cycle-driven IRQ counter (Sunsoft 5B expansion audio is not emulated)
-- Mapper 71 (Camerica/Codemasters)
+- Mapper 71 (Camerica/Codemasters) - BF9093 and BF9097; NES 2.0 submapper 1 is *Fire Hawk* (3-bit
+  bank register, one-screen mirroring at `$8000-$9FFF`); other headers switch mirroring on the first
+  `$9000-$9FFF` write; no PRG RAM unless the header declares it
 - Mapper 79 (NINA-03/06)
 - Mapper 87 (Jaleco/Konami CHR latch)
 - Mapper 118 (TxSROM)

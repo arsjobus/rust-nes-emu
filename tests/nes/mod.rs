@@ -832,3 +832,86 @@ fn warm_reset_keeps_the_color_dreams_register() {
     assert_eq!(nes.bus.read(0x9000), 0xd2);
     assert_eq!(nes.bus.ppu.cart.chr_read(0), 4);
 }
+
+/// A mapper 71 image (128 KiB PRG, CHR RAM, vertical mirroring, NES 2.0 with no
+/// PRG RAM). Each 16 KiB bank is filled with `$D0 + bank`; the program sits in
+/// the fixed last bank at `$C000`, which the reset vector points at. It
+/// selects bank 2 and then bank 3 (`$1B`: the high bits are not connected),
+/// recording `$8000` after each at `$0300/$0301`. Then it writes `$AA` to
+/// nametable `$2000` and reads `$2400` (vertical mirroring: not the same page)
+/// at `$0302`, writes `$10` to the mirroring register at `$9000`, writes `$BB`
+/// to `$2000` and reads `$2400` again at `$0303` (one-screen upper: same page).
+fn camerica_program_image(submapper: u8) -> Vec<u8> {
+    let ppu_read = |hi: u8| {
+        [
+            0xa9, hi, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // set $2006
+            0xad, 0x07, 0x20, 0xad, 0x07, 0x20, // buffered read, then the value
+        ]
+    };
+    let ppu_write = |value: u8| {
+        [
+            0xa9, 0x20, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // $2006 = $2000
+            0xa9, value, 0x8d, 0x07, 0x20, // STA $2007
+        ]
+    };
+    let mut code = vec![0x78]; // SEI
+    code.extend_from_slice(&[0xa9, 0x02, 0x8d, 0x00, 0xc0]); // bank 2
+    code.extend_from_slice(&[0xad, 0x00, 0x80, 0x8d, 0x00, 0x03]);
+    code.extend_from_slice(&[0xa9, 0x1b, 0x8d, 0x00, 0xc0]); // bank 3 (high bits unused)
+    code.extend_from_slice(&[0xad, 0x00, 0x80, 0x8d, 0x01, 0x03]);
+    code.extend_from_slice(&ppu_write(0xaa));
+    code.extend_from_slice(&ppu_read(0x24));
+    code.extend_from_slice(&[0x8d, 0x02, 0x03]);
+    code.extend_from_slice(&[0xa9, 0x10, 0x8d, 0x00, 0x90]); // one-screen upper
+    code.extend_from_slice(&ppu_write(0xbb));
+    code.extend_from_slice(&ppu_read(0x24));
+    code.extend_from_slice(&[0x8d, 0x03, 0x03]);
+    let end = 0xc000 + code.len() as u16;
+    code.push(0x4c); // JMP *
+    code.extend_from_slice(&end.to_le_bytes());
+
+    let mut data = raw_ines(8, 0, 0x71, 0x48);
+    data[8] = submapper << 4;
+    for (bank, bytes) in data[16..].chunks_mut(0x4000).enumerate() {
+        bytes.fill(0xd0 + bank as u8);
+    }
+    let last = &mut data[16 + 7 * 0x4000..];
+    last.fill(0xff);
+    last[..code.len()].copy_from_slice(&code);
+    last[0x3ffc..0x3ffe].copy_from_slice(&0xc000u16.to_le_bytes());
+    data
+}
+
+#[test]
+fn camerica_program_switches_banks_and_mirroring_through_the_bus() {
+    for submapper in [0u8, 1] {
+        let mut nes = Nes::new(load_image(&camerica_program_image(submapper)).unwrap());
+        nes.run_frame();
+        assert_eq!(
+            nes.bus.ram[0x300..0x304],
+            [0xd2, 0xd3, 0x00, 0xbb],
+            "submapper {submapper}"
+        );
+    }
+}
+
+#[test]
+fn camerica_without_prg_ram_reads_open_bus_through_the_bus() {
+    let mut nes = Nes::new(load_image(&camerica_program_image(0)).unwrap());
+    nes.bus.write(0x6000, 0x11);
+    nes.bus.write(0x0000, 0xa7); // last value on the data bus
+    assert_eq!(nes.bus.read(0x6000), 0xa7);
+}
+
+#[test]
+fn warm_reset_keeps_the_camerica_register_and_mirroring() {
+    let mut nes = Nes::new(load_image(&camerica_program_image(0)).unwrap());
+    nes.bus.write(0xc000, 0x05);
+    nes.bus.write(0x9000, 0x10);
+    nes.reset();
+    assert_eq!(nes.bus.read(0x8000), 0xd5);
+    assert_eq!(
+        nes.bus.ppu.cart.mirroring,
+        crate::cartridge::Mirroring::OneScreenUpper
+    );
+}

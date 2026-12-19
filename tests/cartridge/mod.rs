@@ -2944,3 +2944,219 @@ fn color_dreams_oversize_images_reach_only_four_prg_and_sixteen_chr_banks() {
         (0..16).collect::<Vec<_>>()
     );
 }
+
+// ---- Camerica / Codemasters (mapper 71) -------------------------------------
+
+/// A NES 2.0 mapper 71 image. PRG bank `n` (16 KiB) is filled with `n`; CHR
+/// bank `n` (8 KiB) is filled with `n`. `ram_shift` is the NES 2.0 PRG RAM size
+/// shift (0 for none). With no CHR banks the board's 8 KiB of CHR RAM is used.
+/// Mirroring is horizontal unless `vertical`.
+fn camerica_image(
+    submapper: u8,
+    prg_banks: u8,
+    chr_banks: u8,
+    ram_shift: u8,
+    vertical: bool,
+) -> Vec<u8> {
+    let mut data = raw_ines(prg_banks, chr_banks, 0x70 | vertical as u8, 0x48);
+    data[8] = submapper << 4;
+    data[10] = ram_shift;
+    let (prg, chr) = data[16..].split_at_mut(usize::from(prg_banks) * 0x4000);
+    for (bank, bytes) in prg.chunks_mut(0x4000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    data
+}
+
+/// The wiki's bank register as an oracle: `$C000-$FFFF` selects the 16 KiB bank
+/// at `$8000`. The BF9093 has 4 bits and the BF9097 (Fire Hawk, submapper 1)
+/// has 3; unconnected high bits are the same as a wrap by the image size.
+fn camerica_oracle(value: u8, submapper: u8, prg_banks: u8) -> u8 {
+    let mask = if submapper == 1 { 0x07 } else { 0x0f };
+    (value & mask) % prg_banks
+}
+
+#[test]
+fn camerica_bank_register_matches_the_wiki_for_every_value_and_size() {
+    for submapper in [0u8, 1] {
+        for prg_banks in [2u8, 4, 8, 16] {
+            let mut cart = load_image(&camerica_image(submapper, prg_banks, 0, 0, false)).unwrap();
+            for value in 0..=255u8 {
+                // $C000-$FFFF is the register; the address inside it is irrelevant.
+                for write_at in [0xc000u16, 0xdfff, 0xe000, 0xffff] {
+                    cart.cpu_write(write_at, value);
+                    let what = format!("sub {submapper}, {prg_banks} banks, {value:#04x}");
+                    let bank = camerica_oracle(value, submapper, prg_banks);
+                    for addr in [0x8000u16, 0xa000, 0xbfff] {
+                        assert_eq!(cart.cpu_read(addr), bank, "{addr:#06x}: {what}");
+                    }
+                    for addr in [0xc000u16, 0xdfff, 0xffff] {
+                        assert_eq!(
+                            cart.cpu_read(addr),
+                            prg_banks - 1,
+                            "fixed {addr:#06x}: {what}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn camerica_powers_up_on_bank_0_with_the_last_bank_fixed() {
+    for submapper in [0u8, 1] {
+        let cart = load_image(&camerica_image(submapper, 8, 0, 0, false)).unwrap();
+        assert_eq!(cart.cpu_read(0x8000), 0);
+        assert_eq!(cart.cpu_read(0xc000), 7);
+        assert_eq!(cart.cpu_read(0xfffc), 7);
+    }
+}
+
+/// Only `$C000-$FFFF` is the bank register. The mirroring register at
+/// `$8000-$9FFF` must never touch the bank, and nothing below `$8000` decodes.
+#[test]
+fn camerica_bank_register_is_c000_to_ffff_only() {
+    for submapper in [0u8, 1] {
+        let mut cart = load_image(&camerica_image(submapper, 8, 0, 0, false)).unwrap();
+        cart.cpu_write(0xc000, 5);
+        for addr in [
+            0x4100u16, 0x5fff, 0x6000, 0x7fff, 0x8000, 0x9000, 0xa000, 0xbfff,
+        ] {
+            cart.cpu_write(addr, 0x02);
+            assert_eq!(
+                cart.cpu_read(0x8000),
+                5,
+                "sub {submapper}: write at {addr:#06x}"
+            );
+        }
+    }
+}
+
+/// The wiki says the boards have no bus conflicts: the ROM byte under the write
+/// does not change the value the register takes.
+#[test]
+fn camerica_has_no_bus_conflicts() {
+    for submapper in [0u8, 1] {
+        let mut data = camerica_image(submapper, 16, 0, 0, false);
+        // Byte at $D000 of the fixed bank (bank 15) is $05.
+        data[16 + 15 * 0x4000 + 0x1000] = 0x05;
+        let mut cart = load_image(&data).unwrap();
+        // $0A & $05 would be 0; without a conflict the register takes $0A
+        // (BF9097 keeps three bits: $0A -> 2).
+        cart.cpu_write(0xd000, 0x0a);
+        let expected = if submapper == 1 { 2 } else { 10 };
+        assert_eq!(cart.cpu_read(0x8000), expected, "submapper {submapper}");
+    }
+}
+
+/// Boards other than Fire Hawk have fixed solder-pad mirroring. FCEUX's rule
+/// for headers that cannot say (iNES 1.0, submapper 0): fixed mirroring until
+/// `$9000-$9FFF` is first written, and `$8000-$8FFF` is ignored (*Micro
+/// Machines* and *Ultimate Stuntman* write `$00` to `$8000` at startup).
+#[test]
+fn camerica_submapper_0_keeps_header_mirroring_until_9000_is_written() {
+    for vertical in [false, true] {
+        let header = if vertical {
+            super::Mirroring::Vertical
+        } else {
+            super::Mirroring::Horizontal
+        };
+        let mut cart = load_image(&camerica_image(0, 8, 0, 0, vertical)).unwrap();
+        assert_eq!(cart.mirroring, header);
+
+        cart.cpu_write(0x8000, 0x00);
+        cart.cpu_write(0x8fff, 0x10);
+        cart.cpu_write(0xa000, 0x10);
+        assert_eq!(cart.mirroring, header, "only $9000-$9FFF is the register");
+
+        cart.cpu_write(0x9000, 0x10);
+        assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
+        cart.cpu_write(0x9fff, 0x00);
+        assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+        // Bit 4 alone counts.
+        cart.cpu_write(0x9000, 0xef);
+        assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+        cart.cpu_write(0x9000, 0x10);
+        assert_eq!(cart.mirroring, super::Mirroring::OneScreenUpper);
+    }
+}
+
+/// NES 2.0 submapper 1 is the BF9097 (*Fire Hawk*): the mirroring register is
+/// there from power-up and decodes all of `$8000-$9FFF` (wiki).
+#[test]
+fn camerica_submapper_1_mirroring_register_decodes_8000_to_9fff() {
+    let mut cart = load_image(&camerica_image(1, 8, 0, 0, true)).unwrap();
+    assert_eq!(cart.mirroring, super::Mirroring::Vertical);
+    for addr in [0x8000u16, 0x8fff, 0x9000, 0x9fff] {
+        cart.cpu_write(addr, 0x10);
+        assert_eq!(
+            cart.mirroring,
+            super::Mirroring::OneScreenUpper,
+            "{addr:#06x}"
+        );
+        cart.cpu_write(addr, 0x00);
+        assert_eq!(
+            cart.mirroring,
+            super::Mirroring::OneScreenLower,
+            "{addr:#06x}"
+        );
+    }
+    // $A000-$BFFF decodes nothing.
+    cart.cpu_write(0xa000, 0x10);
+    assert_eq!(cart.mirroring, super::Mirroring::OneScreenLower);
+}
+
+/// The board has 8 KiB of CHR RAM that is not banked, whatever the header says
+/// about the bank register; a CHR ROM header (a hack) is read-only.
+#[test]
+fn camerica_chr_is_one_fixed_8k_bank() {
+    let mut cart = load_image(&camerica_image(0, 8, 0, 0, false)).unwrap();
+    cart.chr_write(0x0000, 0x11);
+    cart.chr_write(0x1fff, 0x22);
+    cart.cpu_write(0xc000, 3);
+    cart.cpu_write(0x9000, 0x10);
+    assert_eq!(cart.chr_read(0x0000), 0x11);
+    assert_eq!(cart.chr_read(0x1fff), 0x22);
+
+    let mut rom = load_image(&camerica_image(0, 8, 1, 0, false)).unwrap();
+    rom.chr_write(0x0000, 0x55);
+    assert_eq!(rom.chr_read(0x0000), 0);
+}
+
+/// The boards have no PRG RAM. `$6000-$7FFF` is RAM only as a NES 2.0 header
+/// declares it, and open bus otherwise; iNES 1.0 images keep 8 KiB like the
+/// other discrete boards.
+#[test]
+fn camerica_prg_ram_follows_the_header() {
+    for submapper in [0u8, 1] {
+        let mut none = load_image(&camerica_image(submapper, 8, 0, 0, false)).unwrap();
+        none.cpu_write(0x6000, 0x5a);
+        assert_eq!(none.cpu_read_driven(0x6000), None, "submapper {submapper}");
+        assert_eq!(none.cpu_read_driven(0x7fff), None, "submapper {submapper}");
+
+        let mut ram = load_image(&camerica_image(submapper, 8, 0, 7, false)).unwrap(); // 8 KiB
+        ram.cpu_write(0x7fff, 0x5a);
+        assert_eq!(ram.cpu_read_driven(0x7fff), Some(0x5a));
+    }
+
+    let mut ines = make_cart(71, 8, 0, false);
+    ines.cpu_write(0x6000, 0xa5);
+    assert_eq!(ines.cpu_read_driven(0x6000), Some(0xa5));
+}
+
+/// A trimmed or odd-sized dump never indexes out of bounds and still boots from
+/// its real last bank.
+#[test]
+fn camerica_odd_sized_images_boot_from_the_last_bank() {
+    // 3 banks: the fixed window is the real last one.
+    let cart = load_image(&camerica_image(0, 3, 0, 0, false)).unwrap();
+    assert_eq!(cart.cpu_read(0xc000), 2);
+    // 1 bank: both windows show it.
+    let cart = load_image(&camerica_image(0, 1, 0, 0, false)).unwrap();
+    assert_eq!(cart.cpu_read(0x8000), 0);
+    assert_eq!(cart.cpu_read(0xc000), 0);
+}

@@ -29,8 +29,8 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 9 | AxROM (7) | audit, fixes, tests and test ROM done; open: game checks |
 | 10 | GxROM (66) | audit, fixes, tests and Holy Mapperel M66 done; open: game checks, GNROM-size test ROM |
 | 11 | Color Dreams (11) | audit, fixes, tests and Holy Mapperel M11 done; open: game checks |
-| 12 | Camerica / Codemasters (71) | **next to pick up** |
-| 13 | NINA-03 / NINA-06 (79) | not started |
+| 12 | Camerica / Codemasters (71) | audit, fixes and tests done; open: game checks (no Holy Mapperel board exists) |
+| 13 | NINA-03 / NINA-06 (79) | **next to pick up** |
 | 14 | Jaleco (87, 140) | not started |
 | 15 | MMC2 (9) | not started |
 | 16 | MMC5 (5) | not started |
@@ -725,16 +725,56 @@ Status: **audit, fixes, tests and Holy Mapperel M11 done; game checks pending.**
 
 ## Phase 12 - Camerica / Codemasters (iNES 71)
 
-Spec: <https://www.nesdev.org/wiki/INES_Mapper_071>. Code: `camerica.rs`.
+Spec: <https://www.nesdev.org/wiki/INES_Mapper_071> (BF9093, BF9096, BF9097; Kevin Horton's *Camerica Mappers* is linked from it).
+Code: `camerica.rs`. Status: **audit, fixes and tests done; game checks pending.**
 
-- [ ] **Start here (two bug classes found in every discrete-board phase so far):** check whether the board gets 8 KiB of PRG RAM
-      that its header and *Holy Mapperel* `M71` say it does not have (BUG-049, 051, 054, 055, 057), and what the NESdev page says
-      about bus conflicts and whether the NES 2.0 submapper should switch them (BUG-048, 052, 056, 058). Write the failing tests
-      first, then fix.
-- [ ] 16 KiB switchable `$8000`, fixed last bank `$C000`; the code keeps 4 bank bits.
-- [ ] The one-screen select at `$9000-$9FFF` applies to every image: check which boards have it and whether the
-      NES 2.0 submapper should gate it.
-- [ ] PRG RAM (always 8 KiB). Unit tests, through-the-bus test, *Holy Mapperel* M71 images, game check.
+### 12A - Spec audit
+
+- [x] Bank register `$C000-$FFFF` (whole range, any address) selects the 16 KiB bank at `$8000`; `$C000` is fixed to the last bank
+      (`camerica_bank_register_matches_the_wiki_for_every_value_and_size`: all 256 values, 2-16 banks, four write addresses).
+- [x] Bank bits: 4 on the BF9093, 3 on the BF9097 (submapper 1); high bits wrap away by image size.
+- [x] Nothing below `$C000` touches the bank (`camerica_bank_register_is_c000_to_ffff_only`).
+- [x] **No bus conflicts** (wiki): the value is taken as written (`camerica_has_no_bus_conflicts`). Unlike UxROM there is no submapper
+      to gate them.
+- [x] Mirroring: header-fixed on most boards. Submapper 1 (*Fire Hawk*): bit 4 selects the one-screen page, register decodes
+      `$8000-$9FFF` from power-up. Submapper 0 / iNES 1.0: FCEUX's rule, header mirroring until `$9000-$9FFF` is first written,
+      `$8000-$8FFF` ignored (*Micro Machines*, *Ultimate Stuntman*).
+- [x] **PRG RAM:** none on the boards; present only as the header declares it, iNES 1.0 keeps 8 KiB (BUG-059).
+- [x] CHR: one fixed 8 KiB of RAM; a CHR ROM header is read-only (`camerica_chr_is_one_fixed_8k_bank`).
+- [x] CIC stun latch (`$E000-$FFFF` A0): not needed by an emulator; the write still loads the bank register as on the board.
+- [x] No IRQ or audio. Power-up bank 0; `Nes::reset` leaves the registers alone (`warm_reset_keeps_the_camerica_register_and_mirroring`).
+- [x] Quattro multicarts (outer 64 KiB register) are **mapper 232**, not this mapper: see Phase 17.
+- [ ] Submapper 0 images of *Fire Hawk* only get one-screen mirroring after the first `$9000` write; a game that needs it earlier
+      would show the header mirroring until then. Retag such dumps as submapper 1.
+- [ ] *Fire Hawk* "strange timing code" around mirroring changes: unknown whether special timing is needed (wiki). Mapper writes are
+      not synced to the PPU dot (Phase 0).
+
+### 12B - Bugs found and fixed
+
+- [x] **BUG-059** 8 KiB of PRG RAM always present.
+- [x] **BUG-060** no BF9097 behaviour: 3-bit bank register, mirroring register over `$8000-$9FFF`.
+
+### 12C - Tests
+
+- [x] Cartridge level: the `camerica_*` tests in `tests/cartridge/mod.rs` (register oracle, power-up, decode window, no bus conflicts,
+      mirroring per submapper, CHR, PRG RAM, odd-sized images). Five of them fail on the code before this phase.
+- [x] Through `Nes`/`Bus`: `camerica_program_switches_banks_and_mirroring_through_the_bus` (a real program in the fixed bank switches
+      banks and flips vertical to one-screen, checked through `$2006/$2007`), `camerica_without_prg_ram_reads_open_bus_through_the_bus`,
+      `warm_reset_keeps_the_camerica_register_and_mirroring`.
+- [x] Mapper 71 is in the hostile-input sweep.
+- [x] `cargo test`: 287 pass, `cargo fmt --check` clean.
+- [ ] *Holy Mapperel* has **no mapper 71 board** (checked its `tools/make_roms.py` and sources), so there is no test ROM to run.
+      Look for a homebrew Codemasters-style test ROM, or write a tiny one.
+- [ ] `./scripts/run_rom_tests.sh` and `cargo clippy --all-targets`: not run in this phase (no ROM collection; clippy not installed).
+
+### 12D - Game checks (files not in the repo)
+
+- [ ] *Fire Hawk* (submapper 1): title, first mission, mirroring changes at the status area.
+- [ ] *The Fantastic Adventures of Dizzy* or *Micro Machines*: boot and play a level; *Micro Machines* must keep header mirroring.
+- [ ] *Bee 52* (sprite overflow flag) and *MiG 29* (needs DMC IRQ timing, see `BUGS.md` OPEN-001): note timing glitches as BUG items.
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+**Done when:** 12D is ticked and the open items in 12A are fixed or accepted.
 
 ## Phase 13 - NINA-03 / NINA-06 (iNES 79)
 
@@ -777,6 +817,7 @@ Spec: <https://www.nesdev.org/wiki/MMC5>. Code: `mmc5.rs`.
 
 Each needs a spec audit, tests and ROM check before it is added to `SUPPORTED`; prioritise by requested games.
 
+- [ ] 232 (Camerica Quattro: mapper 71 plus an outer 64 KiB bank register at `$8000-$BFFF`)
 - [ ] 10 (MMC4)
 - [ ] 185 (CNROM with CHR disable copy protection, submappers 4-7)
 - [ ] 144 (*Death Race*: Color Dreams board where the ROM's bit 0 always wins a bus conflict; the wiki gives Nestopia's formula
