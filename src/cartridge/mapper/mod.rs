@@ -19,7 +19,7 @@
 //! | `gxrom`           | 66                                       |
 //! | `fme7`            | 69                                       |
 //! | `camerica`        | 71                                       |
-//! | `nina03`          | 79                                       |
+//! | `nina03`          | 79, 146                                  |
 //! | `jaleco`          | 87, 140                                  |
 //!
 //! The rest of the emulator only ever talks to the [`Mapper`] trait
@@ -121,6 +121,7 @@ pub const SUPPORTED: &[(u16, &str)] = &[
     (118, "TxSROM"),
     (119, "TQROM"),
     (140, "Jaleco JF-11 / JF-14"),
+    (146, "Sachen 3015 (NINA-03 clone)"),
     (155, "MMC1A"),
     (180, "UxROM (fixed first bank)"),
     (206, "Namco 108"),
@@ -179,7 +180,7 @@ pub fn create(info: &BoardInfo) -> Result<(MapperKind, Box<dyn Mapper>), String>
         66 => (MapperKind::Gxrom, Box::new(GxromMapper::new(info))),
         69 => (MapperKind::Fme7, Box::new(Fme7Mapper::new())),
         71 => (MapperKind::Camerica, Box::new(CamericaMapper::new(info))),
-        79 => (MapperKind::Nina03, Box::new(Nina03Mapper::new())),
+        79 | 146 => (MapperKind::Nina03, Box::new(Nina03Mapper::new(info))),
         87 => (MapperKind::Jaleco87, Box::new(Mapper87::new())),
         118 => (
             MapperKind::TxSrom,

@@ -915,3 +915,78 @@ fn warm_reset_keeps_the_camerica_register_and_mirroring() {
         crate::cartridge::Mirroring::OneScreenUpper
     );
 }
+
+/// A mapper 79 image (2 x 32 KiB PRG, 8 CHR banks, NES 2.0 with no PRG RAM). Each
+/// PRG bank is `$FF` except for a marker `$D0 + bank` at `$9000` and the program at
+/// `$8000`, which the reset vector points at. The program writes the register
+/// through `$4100` (PRG 1, CHR 2), `$5FFF` (PRG 0, CHR 7) and `$41FF` (PRG 1, CHR 5),
+/// reading the marker into `$0300+n` and CHR byte 0 through `$2007` into `$0310+n`
+/// after each; then it writes `$00` to `$8000`, which must change nothing, and
+/// records the marker again at `$0303`.
+fn nina03_program_image(mapper: u16) -> Vec<u8> {
+    let mut code = vec![0x78]; // SEI
+    for (n, (addr, value)) in [(0x4100u16, 0x0au8), (0x5fff, 0x07), (0x41ff, 0x0d)]
+        .into_iter()
+        .enumerate()
+    {
+        code.extend_from_slice(&[0xa9, value, 0x8d, addr as u8, (addr >> 8) as u8]); // LDA #v, STA addr
+        code.extend_from_slice(&[0xad, 0x00, 0x90, 0x8d, n as u8, 0x03]); // LDA $9000, STA $030n
+        code.extend_from_slice(&[0xa9, 0x00, 0x8d, 0x06, 0x20, 0x8d, 0x06, 0x20]); // $2006 = $0000
+        code.extend_from_slice(&[0xad, 0x07, 0x20, 0xad, 0x07, 0x20]); // buffered read, value
+        code.extend_from_slice(&[0x8d, 0x10 + n as u8, 0x03]);
+    }
+    code.extend_from_slice(&[0xa9, 0x00, 0x8d, 0x00, 0x80]); // STA $8000: not a register
+    code.extend_from_slice(&[0xad, 0x00, 0x90, 0x8d, 0x03, 0x03]);
+    let end = 0x8000 + code.len() as u16;
+    code.push(0x4c); // JMP *
+    code.extend_from_slice(&end.to_le_bytes());
+
+    let flags6 = ((mapper & 0x0f) as u8) << 4;
+    let flags7 = (mapper & 0xf0) as u8 | 0x08;
+    let mut data = raw_ines(4, 8, flags6, flags7);
+    let (prg, chr) = data[16..].split_at_mut(0x10000);
+    for (bank, bytes) in prg.chunks_mut(0x8000).enumerate() {
+        bytes.fill(0xff);
+        bytes[..code.len()].copy_from_slice(&code);
+        bytes[0x1000] = 0xd0 + bank as u8;
+        bytes[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    }
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8 + 1);
+    }
+    data
+}
+
+#[test]
+fn nina03_program_switches_prg_and_chr_banks_through_the_bus() {
+    for mapper in [79u16, 146] {
+        let mut nes = Nes::new(load_image(&nina03_program_image(mapper)).unwrap());
+        nes.run_frame();
+        // PRG 1/CHR 2, PRG 0/CHR 7, PRG 1/CHR 5; the write to $8000 changes nothing.
+        assert_eq!(
+            nes.bus.ram[0x300..0x304],
+            [0xd1, 0xd0, 0xd1, 0xd1],
+            "mapper {mapper}"
+        );
+        assert_eq!(nes.bus.ram[0x310..0x313], [3, 8, 6], "mapper {mapper}");
+    }
+}
+
+#[test]
+fn nina03_without_prg_ram_reads_open_bus_through_the_bus() {
+    let mut nes = Nes::new(load_image(&nina03_program_image(79)).unwrap());
+    nes.bus.write(0x6000, 0x11);
+    nes.bus.write(0x0000, 0xa7); // last value on the data bus
+    assert_eq!(nes.bus.read(0x6000), 0xa7);
+    // The register window is write-only: a read floats as well.
+    assert_eq!(nes.bus.read(0x4100), 0xa7);
+}
+
+#[test]
+fn warm_reset_keeps_the_nina03_register() {
+    let mut nes = Nes::new(load_image(&nina03_program_image(79)).unwrap());
+    nes.bus.write(0x4100, 0x0b); // PRG bank 1, CHR bank 3
+    nes.reset();
+    assert_eq!(nes.bus.read(0x9000), 0xd1);
+    assert_eq!(nes.bus.ppu.cart.chr_read(0), 4);
+}

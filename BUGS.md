@@ -479,3 +479,21 @@ The whole `nes-test-roms` collection (263 ROMs) and `nestest` were run after BUG
   `camerica_submapper_1_mirroring_register_decodes_8000_to_9fff`, `camerica_program_switches_banks_and_mirroring_through_the_bus`.
 - **Checked, no change:** no bus conflicts (`camerica_has_no_bus_conflicts`), bank register at `$C000-$FFFF` only, fixed last bank,
   unbanked 8 KiB CHR RAM, warm reset keeps the registers.
+
+### BUG-061: NINA-03 / NINA-06 always had 8 KiB of PRG RAM
+
+- **Cause:** the board used the default `$6000-$7FFF` RAM even when a NES 2.0 header declared none. The wiki says the boards have no
+  PRG RAM ("PRG RAM capacity: None"), so a test ROM or game that probes the window saw RAM where hardware floats.
+- **Fix:** RAM is present only as declared, and mirrored if under 8 KiB. iNES 1.0 images keep 8 KiB, like the other discrete boards.
+  Tests: `nina03_prg_ram_follows_the_header`, `nina03_without_prg_ram_reads_open_bus_through_the_bus`.
+- **Checked, no change:** the register decode (`addr & 0xE100 == 0x4100`, now pinned over every address from `$4020` to `$FFFF` by
+  `nina03_register_decodes_exactly_the_wiki_address_pattern`), PRG bit 3, CHR bits 2-0, bits 7-4 unconnected, no bus conflicts,
+  header-fixed mirroring, fixed power-up bank 0, warm reset keeps the register, write-only register window reads open bus.
+
+### BUG-062: Sachen 3015 (iNES 146) was rejected as unsupported
+
+- **Cause:** the wiki lists mapper 146 as functionally identical to the NINA-03/06 (60-pin board), but only 79 was registered.
+- **Fix:** 146 uses the same board (`MapperKind::Nina03`) and is in `SUPPORTED`; every mapper 79 test that is about the board also runs
+  for 146. Test: `mapper_146_is_supported` plus the `[79, 146]` loops of the other `nina03_*` tests.
+- **Not modelled on purpose:** FCEUX's extra CNROM register at `$8000-$FFFF` for mapper 79, which exists only to run mapper 3 games that
+  GoodNES 3.23b mis-tagged as 79. Real hardware ignores those writes (`nina03_ignores_writes_in_rom_space`); retag such dumps as mapper 3.

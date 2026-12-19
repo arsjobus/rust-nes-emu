@@ -62,7 +62,7 @@ Games which have mappers as:
 - Mapper 71 (Camerica/Codemasters) - BF9093 and BF9097; NES 2.0 submapper 1 is *Fire Hawk* (3-bit
   bank register, one-screen mirroring at `$8000-$9FFF`); other headers switch mirroring on the first
   `$9000-$9FFF` write; no PRG RAM unless the header declares it
-- Mapper 79 (NINA-03/06)
+- Mapper 79 (NINA-03/06) and 146 (Sachen 3015, the same board) - register at `$4100-$5FFF`; no PRG RAM unless the header declares it
 - Mapper 87 (Jaleco/Konami CHR latch)
 - Mapper 118 (TxSROM)
 - Mapper 119 (TQROM) - CHR ROM and CHR RAM mixed by CHR bank bit 6

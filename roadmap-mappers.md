@@ -30,8 +30,8 @@ and the NESdev forum threads linked from the page). ROM binaries are never commi
 | 10 | GxROM (66) | audit, fixes, tests and Holy Mapperel M66 done; open: game checks, GNROM-size test ROM |
 | 11 | Color Dreams (11) | audit, fixes, tests and Holy Mapperel M11 done; open: game checks |
 | 12 | Camerica / Codemasters (71) | audit, fixes and tests done; open: game checks (no Holy Mapperel board exists) |
-| 13 | NINA-03 / NINA-06 (79) | **next to pick up** |
-| 14 | Jaleco (87, 140) | not started |
+| 13 | NINA-03 / NINA-06 (79, 146) | audit, fixes and tests done; open: game checks, a test ROM |
+| 14 | Jaleco (87, 140) | **next to pick up** |
 | 15 | MMC2 (9) | not started |
 | 16 | MMC5 (5) | not started |
 | 17 | Backlog: mappers not supported yet | not started |
@@ -776,13 +776,71 @@ Code: `camerica.rs`. Status: **audit, fixes and tests done; game checks pending.
 
 **Done when:** 12D is ticked and the open items in 12A are fixed or accepted.
 
-## Phase 13 - NINA-03 / NINA-06 (iNES 79)
+## Phase 13 - NINA-03 / NINA-06 (iNES 79, 146)
 
-Spec: <https://www.nesdev.org/wiki/NINA-003-006>. Code: `nina03.rs`.
+Spec: <https://www.nesdev.org/wiki/NINA-003-006> (the same page covers iNES 79, the 60-pin Sachen 3015 as 146, and the
+variants 113 and 148). Code: `nina03.rs`. Status: **audit, fixes and tests done; game checks pending.**
 
-- [ ] Verify the decode (`addr & 0xE100 == 0x4100`) against the wiki; through-the-bus test exists.
-- [ ] PRG bit 3, CHR bits 0-2, power-up values, PRG RAM (always 8 KiB).
-- [ ] Unit tests and game check.
+### 13A - Spec audit
+
+- [x] One register, decoded where the address matches `010x xxx1 xxxx xxxx` (`addr & 0xE100 == 0x4100`): `$4100-$41FF`,
+      `$4300-$43FF`, `$45xx` ... `$5Dxx`, `$5Fxx`. Pinned over **every** address from `$4020` to `$FFFF`
+      (`nina03_register_decodes_exactly_the_wiki_address_pattern`).
+- [x] Bits `xxxx PCCC`: bit 3 = 32 KiB PRG bank, bits 2-0 = 8 KiB CHR bank, bits 7-4 not connected; the image size wraps both
+      (`nina03_register_matches_the_wiki_layout_for_every_value_and_size`: all 256 values on 1-2 PRG and 1, 2, 4, 8 CHR banks,
+      six addresses of the decode, both mapper numbers, wiki layout as the oracle). A 16 KiB PRG image is mirrored.
+- [x] **No bus conflicts** (wiki), no IRQ, no audio (`nina03_has_no_bus_conflicts`).
+- [x] **No PRG RAM** on the boards: `$6000-$7FFF` is RAM only as the header declares it (mirrored if under 8 KiB), open bus
+      otherwise; iNES 1.0 images keep 8 KiB like the other discrete boards (BUG-061).
+- [x] The register window is write-only: reads give open bus (`nina03_register_window_reads_open_bus`, and through the bus).
+- [x] Mirroring is fixed by solder pads: the header decides and no write moves it (`nina03_mirroring_is_fixed_by_the_header`).
+- [x] CHR ROM is read-only; homebrew CHR RAM is banked by the same bits and wraps by its size.
+- [x] Power-up bank 0/0 (hardware: unspecified); `Nes::reset` leaves the register alone (`warm_reset_keeps_the_nina03_register`).
+- [x] **Mapper 146** (Sachen 3015) is functionally identical: same board code and the same tests (BUG-062).
+- [x] FCEUX's extra CNROM register at `$8000-$FFFF` for mapper 79 is a workaround for mis-tagged mapper 3 dumps; real hardware
+      has nothing there, so it is deliberately not modelled (`nina03_ignores_writes_in_rom_space`).
+- [ ] **Variants as separate mappers (Phase 17):** 113 (HES/AVE multicarts of NINA-06 games: 256 KiB PRG, 128 KiB CHR, run-time
+      mirroring) and 148 (same bit layout, register moved to `$8000-$FFFF`, with bus conflicts).
+
+### 13B - Bugs found and fixed
+
+- [x] **BUG-061** the board always had 8 KiB of PRG RAM at `$6000-$7FFF`, even for a NES 2.0 header that declares none.
+- [x] **BUG-062** mapper 146 was rejected as unsupported although the wiki says it is the same board.
+- [x] The decode, bank bits, mirroring and power-up were already right; the new tests pin them so they stay that way.
+
+### 13C - Tests
+
+- [x] Cartridge level: `nina03_register_matches_the_wiki_layout_for_every_value_and_size`,
+      `nina03_register_decodes_exactly_the_wiki_address_pattern`, `nina03_powers_up_on_bank_0`,
+      `nina03_register_window_reads_open_bus`, `nina03_ignores_writes_in_rom_space`, `nina03_has_no_bus_conflicts`,
+      `nina03_16k_prg_is_mirrored_through_the_window`, `nina03_mirroring_is_fixed_by_the_header`,
+      `nina03_chr_rom_is_read_only_and_chr_ram_is_banked`, `nina03_prg_ram_follows_the_header`, `mapper_146_is_supported`,
+      plus the older `nina03_registers_decode_in_the_4100_window`.
+- [x] Through `Nes`/`Bus`: `nina03_program_switches_prg_and_chr_banks_through_the_bus` (a real program writes the register at
+      `$4100`, `$5FFF` and `$41FF`, reads the PRG marker and CHR byte 0 through `$2007` after each, and writes `$8000` to prove
+      nothing is there; run for 79 and 146), `nina03_without_prg_ram_reads_open_bus_through_the_bus`,
+      `warm_reset_keeps_the_nina03_register`, and the older `nina03_register_decodes_a8_and_reaches_the_mapper_through_the_bus`.
+- [x] Mappers 79 and 146 are in the hostile-input sweep (it loops over `SUPPORTED_MAPPERS`).
+- [x] `cargo test`: 301 pass, `cargo fmt --check` clean.
+- [ ] `cargo clippy --all-targets` and `./scripts/run_rom_tests.sh`: not run in this phase (clippy not installed, no ROM collection).
+      Run both once before merging.
+- [ ] No mapper 79 test ROM is in the manifest: *Holy Mapperel* has no NINA-03 board in its stock set (check `tools/make_roms.py`);
+      add a spec for one (32 KiB PRG, 32 KiB CHR) if you want a ROM check.
+
+### 13D - Game checks (files not in the repo)
+
+- [ ] *Tiles of Fate* or *Krazy Kreatures* (AVE, NINA-06): title screen, first level, no wrong tiles after bank switches.
+- [ ] *Dudes with Attitude* or *F-15 City War* (NINA-03): boot and play a stage.
+- [ ] Any Sachen 3015 game tagged mapper 146, if an image is available: boot and title screen.
+- [ ] A dump that only boots with FCEUX's `$8000` CNROM hack: confirm it is a mapper 3 game and retag it.
+- [ ] Record each result, and any glitch as a new `BUG-0NN`, in `BUGS.md`.
+
+### 13E - Docs
+
+- [x] Module comment in `nina03.rs` (register decode, bits, PRG RAM and conflict policy, power-up, the FCEUX deviation); README
+      line; `mapper/mod.rs` table and `SUPPORTED`; `BUGS.md` BUG-061 and BUG-062; `ROADMAP.md`.
+
+**Done when:** 13D is ticked and the open items in 13A are fixed or accepted.
 
 ## Phase 14 - Jaleco (iNES 87, 140)
 
@@ -817,6 +875,7 @@ Spec: <https://www.nesdev.org/wiki/MMC5>. Code: `mmc5.rs`.
 
 Each needs a spec audit, tests and ROM check before it is added to `SUPPORTED`; prioritise by requested games.
 
+- [ ] 113 (HES / AVE NINA-06 multicarts) and 148 (NINA-06 bit layout at `$8000-$FFFF` with bus conflicts): reuse `nina03.rs`
 - [ ] 232 (Camerica Quattro: mapper 71 plus an outer 64 KiB bank register at `$8000-$BFFF`)
 - [ ] 10 (MMC4)
 - [ ] 185 (CNROM with CHR disable copy protection, submappers 4-7)

@@ -3160,3 +3160,262 @@ fn camerica_odd_sized_images_boot_from_the_last_bank() {
     assert_eq!(cart.cpu_read(0x8000), 0);
     assert_eq!(cart.cpu_read(0xc000), 0);
 }
+
+// ---- Mappers 79 and 146: NINA-03 / NINA-06 and Sachen 3015 ------------------
+
+/// A mapper 79 or 146 image with `prg_banks` 32 KiB banks and `chr_banks` 8 KiB
+/// banks, each filled with its own index. `nes2` selects a NES 2.0 header (then
+/// `ram_shift` is the PRG RAM size shift, `chr_ram_shift` the CHR RAM one).
+fn nina03_image(
+    mapper: u16,
+    prg_banks: u8,
+    chr_banks: u8,
+    nes2: bool,
+    ram_shift: u8,
+    chr_ram_shift: u8,
+    vertical: bool,
+) -> Vec<u8> {
+    let flags6 = ((mapper & 0x0f) as u8) << 4 | vertical as u8;
+    let flags7 = (mapper & 0xf0) as u8 | if nes2 { 0x08 } else { 0 };
+    let mut data = raw_ines(prg_banks * 2, chr_banks, flags6, flags7);
+    if nes2 {
+        data[10] = ram_shift;
+        data[11] = chr_ram_shift;
+    }
+    let (prg, chr) = data[16..].split_at_mut(usize::from(prg_banks) * 0x8000);
+    for (bank, bytes) in prg.chunks_mut(0x8000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    for (bank, bytes) in chr.chunks_mut(0x2000).enumerate() {
+        bytes.fill(bank as u8);
+    }
+    data
+}
+
+/// The wiki's register, `xxxx PCCC`, as an oracle: (PRG bank, CHR bank). Bits 7-4
+/// are not connected and the image size wraps the numbers.
+fn nina03_oracle(value: u8, prg_banks: u8, chr_banks: u8) -> (u8, u8) {
+    (((value >> 3) & 1) % prg_banks, (value & 7) % chr_banks)
+}
+
+/// Every register value on every image size, on both mapper numbers, at several
+/// addresses the decode covers: the wiki layout decides.
+#[test]
+fn nina03_register_matches_the_wiki_layout_for_every_value_and_size() {
+    for mapper in [79u16, 146] {
+        for prg_banks in [1u8, 2] {
+            for chr_banks in [1u8, 2, 4, 8] {
+                let mut cart = load_image(&nina03_image(
+                    mapper, prg_banks, chr_banks, true, 0, 0, false,
+                ))
+                .unwrap();
+                for value in 0..=255u8 {
+                    for write_at in [0x4100u16, 0x41ff, 0x4300, 0x5d55, 0x5f00, 0x5fff] {
+                        cart.cpu_write(write_at, value);
+                        let (prg, chr) = nina03_oracle(value, prg_banks, chr_banks);
+                        let what = format!(
+                            "mapper {mapper}, {prg_banks}+{chr_banks} banks, {value:#04x} at {write_at:#06x}"
+                        );
+                        for addr in [0x8000u16, 0xbfff, 0xc000, 0xffff] {
+                            assert_eq!(cart.cpu_read(addr), prg, "{addr:#06x}: {what}");
+                        }
+                        for addr in [0x0000u16, 0x0fff, 0x1000, 0x1fff] {
+                            assert_eq!(cart.chr_read(addr), chr, "{addr:#06x}: {what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The register answers exactly where `addr & 0xE100 == 0x4100`; no other address
+/// from `$4020` up changes the banks, including all of `$6000-$FFFF`.
+#[test]
+fn nina03_register_decodes_exactly_the_wiki_address_pattern() {
+    for mapper in [79u16, 146] {
+        let mut cart = load_image(&nina03_image(mapper, 2, 8, true, 7, 0, false)).unwrap();
+        for addr in 0x4020..=0xffffu16 {
+            cart.cpu_write(0x4100, 0x00); // PRG 0, CHR 0
+            cart.cpu_write(addr, 0x0b); // PRG 1, CHR 3 if this is the register
+            let hit = cart.cpu_read(0x8000) == 1 && cart.chr_read(0) == 3;
+            let miss = cart.cpu_read(0x8000) == 0 && cart.chr_read(0) == 0;
+            assert!(
+                hit ^ miss,
+                "mapper {mapper}: {addr:#06x} left a half-switched state"
+            );
+            assert_eq!(
+                hit,
+                addr & 0xe100 == 0x4100,
+                "mapper {mapper}: {addr:#06x} {}",
+                if hit {
+                    "decoded but should not"
+                } else {
+                    "does not decode"
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn nina03_powers_up_on_bank_0() {
+    for mapper in [79u16, 146] {
+        let cart = load_image(&nina03_image(mapper, 2, 8, true, 0, 0, false)).unwrap();
+        assert_eq!(cart.cpu_read(0x8000), 0);
+        assert_eq!(cart.cpu_read(0xffff), 0);
+        assert_eq!(cart.chr_read(0), 0);
+    }
+}
+
+/// The register is write-only: reading the window gives open bus (nothing drives it).
+#[test]
+fn nina03_register_window_reads_open_bus() {
+    let mut cart = load_image(&nina03_image(79, 2, 8, true, 0, 0, false)).unwrap();
+    cart.cpu_write(0x4100, 0x0f);
+    for addr in [0x4100u16, 0x41ff, 0x5100, 0x5fff, 0x4200] {
+        assert_eq!(cart.cpu_read_driven(addr), None, "{addr:#06x}");
+    }
+}
+
+/// The wiki notes FCEUX's extra CNROM register at `$8000-$FFFF` for mapper 79 only;
+/// the board has nothing there, so writes in ROM space change nothing.
+#[test]
+fn nina03_ignores_writes_in_rom_space() {
+    for mapper in [79u16, 146] {
+        let mut cart = load_image(&nina03_image(mapper, 2, 8, true, 0, 0, false)).unwrap();
+        cart.cpu_write(0x4100, 0x0a); // PRG 1, CHR 2
+        for addr in [0x8000u16, 0x8001, 0xc000, 0xffff] {
+            cart.cpu_write(addr, 0x05);
+        }
+        assert_eq!(cart.cpu_read(0x8000), 1, "mapper {mapper}");
+        assert_eq!(cart.chr_read(0), 2, "mapper {mapper}");
+    }
+}
+
+/// There are no bus conflicts: the register is not on the ROM, so the value is
+/// taken as written even where the ROM would drive other bits.
+#[test]
+fn nina03_has_no_bus_conflicts() {
+    let mut data = nina03_image(79, 2, 8, true, 0, 0, false);
+    data[16..16 + 0x8000].fill(0x00); // PRG bank 0 would AND every value to 0
+    let mut cart = load_image(&data).unwrap();
+    cart.cpu_write(0x4100, 0x0b);
+    assert_eq!(cart.cpu_read(0x8000), 1);
+    assert_eq!(cart.chr_read(0), 3);
+}
+
+/// A 16 KiB image is mirrored through `$8000-$FFFF` and bit 3 selects nothing.
+#[test]
+fn nina03_16k_prg_is_mirrored_through_the_window() {
+    let mut data = raw_ines(1, 1, 0xf0, 0x40); // mapper 79, iNES 1.0
+    data[16..16 + 0x4000].fill(0x5a);
+    data[16 + 0x4000] = 0x11;
+    let mut cart = load_image(&data).unwrap();
+    for value in [0x00u8, 0x08] {
+        cart.cpu_write(0x4100, value);
+        assert_eq!(cart.cpu_read(0x8000), 0x5a);
+        assert_eq!(cart.cpu_read(0xc000), 0x5a);
+        assert_eq!(cart.cpu_read(0xffff), 0x5a);
+    }
+}
+
+/// Mirroring is fixed by solder pads, so the header decides and no write moves it.
+#[test]
+fn nina03_mirroring_is_fixed_by_the_header() {
+    for mapper in [79u16, 146] {
+        for nes2 in [false, true] {
+            for vertical in [false, true] {
+                let mut cart =
+                    load_image(&nina03_image(mapper, 2, 8, nes2, 0, 0, vertical)).unwrap();
+                let expected = if vertical {
+                    super::Mirroring::Vertical
+                } else {
+                    super::Mirroring::Horizontal
+                };
+                assert_eq!(cart.mirroring, expected);
+                for value in [0x00u8, 0x10, 0xff] {
+                    cart.cpu_write(0x4100, value);
+                    assert_eq!(
+                        cart.mirroring, expected,
+                        "mapper {mapper}, write {value:#04x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// CHR ROM is read-only; the CHR RAM of a homebrew is banked by the same bits and
+/// wraps by its size (32 KiB: four banks, bank 4 aliases 0).
+#[test]
+fn nina03_chr_rom_is_read_only_and_chr_ram_is_banked() {
+    let mut rom = load_image(&nina03_image(79, 2, 8, true, 0, 0, false)).unwrap();
+    rom.cpu_write(0x4100, 0x02);
+    rom.chr_write(0x0000, 0xee);
+    rom.chr_io_write(0x0001, 0xee);
+    assert_eq!((rom.chr_read(0), rom.chr_read(1)), (2, 2));
+
+    // No CHR ROM, NES 2.0 CHR RAM of 32 KiB (64 << 9).
+    let mut ram = load_image(&nina03_image(79, 2, 0, true, 0, 9, false)).unwrap();
+    for bank in 0..4u8 {
+        ram.cpu_write(0x4100, bank);
+        ram.chr_write(0x0000, 0x10 + bank);
+        ram.chr_write(0x1fff, 0x20 + bank);
+    }
+    for bank in 0..4u8 {
+        ram.cpu_write(0x4100, bank);
+        assert_eq!(
+            (ram.chr_read(0x0000), ram.chr_read(0x1fff)),
+            (0x10 + bank, 0x20 + bank)
+        );
+        ram.cpu_write(0x4100, bank + 4);
+        assert_eq!(
+            ram.chr_read(0x0000),
+            0x10 + bank,
+            "bank {} aliases {bank}",
+            bank + 4
+        );
+    }
+}
+
+/// The boards have no PRG RAM: `$6000-$7FFF` is RAM only as the header declares it
+/// (iNES 1.0 keeps 8 KiB), and a write there never reaches the register.
+#[test]
+fn nina03_prg_ram_follows_the_header() {
+    for mapper in [79u16, 146] {
+        let mut none = load_image(&nina03_image(mapper, 2, 8, true, 0, 0, false)).unwrap();
+        none.cpu_write(0x6000, 0x5a);
+        assert_eq!(none.cpu_read_driven(0x6000), None, "mapper {mapper}");
+        assert_eq!(none.cpu_read_driven(0x7fff), None, "mapper {mapper}");
+
+        let mut ram = load_image(&nina03_image(mapper, 2, 8, true, 7, 0, false)).unwrap(); // 8 KiB
+        ram.cpu_write(0x7fff, 0x5a);
+        assert_eq!(ram.cpu_read_driven(0x7fff), Some(0x5a), "mapper {mapper}");
+
+        // A 2 KiB chip is mirrored through the window.
+        let mut small = load_image(&nina03_image(mapper, 2, 8, true, 5, 0, false)).unwrap();
+        small.cpu_write(0x6000, 0x3c);
+        assert_eq!(small.cpu_read_driven(0x6800), Some(0x3c), "mapper {mapper}");
+    }
+
+    let mut ines = make_cart(79, 4, 8, false);
+    ines.cpu_write(0x6000, 0xa5);
+    assert_eq!(ines.cpu_read_driven(0x6000), Some(0xa5));
+
+    // `$6100` has A13 set, so it is RAM and not the register, even with RAM present.
+    ines.cpu_write(0x4100, 0x00);
+    ines.cpu_write(0x6100, 0x0f);
+    assert_eq!(ines.cpu_read(0x8000), 0);
+    assert_eq!(ines.chr_read(0), 0);
+}
+
+/// Mapper 146 is a distinct number in the list of supported boards.
+#[test]
+fn mapper_146_is_supported() {
+    assert!(
+        super::SUPPORTED_MAPPERS
+            .iter()
+            .any(|&(number, _)| number == 146)
+    );
+}
